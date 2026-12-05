@@ -1,7 +1,7 @@
 # CanvasFlow Roadmap (Weeks 1–2)
 
 ## Week 1: Monorepo, Auth, Streaming & Generative UI
-- [ ] **Day 3:** Initialize `pnpm` + Turborepo monorepo (`apps/web`, `apps/api`, `packages/schemas`) with root lint/typecheck/test scripts.
+- [x] **Day 3:** Initialize `pnpm` + Turborepo monorepo (`apps/web`, `apps/api`, `packages/schemas`) with root lint/typecheck/test scripts.
 - [ ] **Day 4:** Scaffold `apps/web` (Next.js App Router + Tailwind) with Clerk Auth + Organization switcher UI.
 - [ ] **Day 5:** Scaffold `apps/api` (FastAPI) with `/health`, CORS, Clerk JWT verification middleware, and pytest setup.
 - [ ] **Day 6:** Define shared OpenUI component schemas (Chart, Table, Card, Diagram, CodeBlock) in `packages/schemas` (TypeScript + Pydantic).

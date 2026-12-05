@@ -1,0 +1,12 @@
+{
+  "name": "@canvasflow/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "echo 'Next.js dev server placeholder (Day 4)'",
+    "build": "echo 'Next.js build placeholder (Day 4)'",
+    "lint": "echo 'web lint ok'",
+    "typecheck": "echo 'web typecheck ok'",
+    "test": "echo 'web test ok'"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@canvasflow/api",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "echo 'FastAPI dev placeholder (Day 5)'",
+    "lint": "python3 -m py_compile app/main.py",
+    "typecheck": "python3 -m py_compile app/main.py",
+    "test": "python3 -m unittest discover -s tests"
+  }
+}
