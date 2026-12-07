@@ -1,0 +1,218 @@
+{
+  "validComponents": [
+    {
+      "id": "cmp_chart_01",
+      "type": "chart",
+      "title": "Monthly Token Usage",
+      "description": "Tokens processed across environments",
+      "props": {
+        "chartType": "bar",
+        "xKey": "month",
+        "series": [
+          { "key": "prompt", "label": "Prompt Tokens", "color": "#2563eb" },
+          { "key": "completion", "label": "Completion Tokens" }
+        ],
+        "data": [
+          { "month": "Jan", "prompt": 12000, "completion": 4200, "cached": true },
+          { "month": "Feb", "prompt": 18500, "completion": 6100, "cached": false }
+        ],
+        "xLabel": "Month",
+        "yLabel": "Tokens",
+        "showLegend": true,
+        "stacked": false
+      }
+    },
+    {
+      "id": "cmp_table_01",
+      "type": "table",
+      "title": "Model Routing Matrix",
+      "props": {
+        "columns": [
+          { "key": "model", "label": "Model", "type": "text", "sortable": true, "editable": false },
+          { "key": "latencyMs", "label": "Latency (ms)", "type": "number", "sortable": true, "editable": true },
+          { "key": "tier", "label": "Tier", "type": "badge" }
+        ],
+        "rows": [
+          { "model": "google/gemini-2.5-flash", "latencyMs": 320, "tier": "router" },
+          { "model": "anthropic/claude-sonnet-4", "latencyMs": 1450, "tier": "reasoning" }
+        ],
+        "editable": true,
+        "exportable": true,
+        "caption": "Benchmarked via OpenRouter"
+      }
+    },
+    {
+      "id": "cmp_card_01",
+      "type": "card",
+      "title": "Workspace Cost Summary",
+      "props": {
+        "subtitle": "Last 24 hours",
+        "body": "Routing saved 42% compared to running all turns on the reasoning tier.",
+        "variant": "highlight",
+        "badge": "Optimized",
+        "metrics": [
+          { "label": "Total Spend", "value": "$1.84", "delta": "-18%", "trend": "down" },
+          { "label": "Avg Latency", "value": "640 ms", "trend": "neutral" }
+        ],
+        "tags": ["openrouter", "telemetry"],
+        "actions": [
+          { "label": "Inspect Traces", "actionId": "open_telemetry" }
+        ]
+      }
+    },
+    {
+      "id": "cmp_diagram_01",
+      "type": "diagram",
+      "title": "CanvasFlow Streaming Architecture",
+      "props": {
+        "format": "mermaid",
+        "direction": "LR",
+        "code": "flowchart LR\n  Web[Next.js Web] -->|JWT| API[FastAPI]\n  API -->|SSE| Web",
+        "caption": "Authenticated SSE pipeline"
+      }
+    },
+    {
+      "id": "cmp_code_01",
+      "type": "code",
+      "title": "FastAPI Health Endpoint",
+      "props": {
+        "language": "python",
+        "filename": "app/main.py",
+        "code": "@app.get(\"/health\")\nasync def health() -> dict[str, str]:\n    return {\"status\": \"ok\"}",
+        "highlightLines": [1, 3],
+        "showLineNumbers": true,
+        "executable": false
+      }
+    }
+  ],
+  "validEvents": [
+    { "type": "text_delta", "delta": "Analyzing uploaded dataset..." },
+    {
+      "type": "component",
+      "component": {
+        "id": "cmp_card_stream",
+        "type": "card",
+        "title": "Dataset Loaded",
+        "props": {
+          "body": "Parsed 120 rows.",
+          "variant": "success"
+        }
+      }
+    },
+    {
+      "type": "telemetry",
+      "telemetry": {
+        "model": "anthropic/claude-sonnet-4",
+        "routerModel": "google/gemini-2.5-flash",
+        "latencyMs": 812.5,
+        "promptTokens": 450,
+        "completionTokens": 210,
+        "totalTokens": 660,
+        "estimatedCostUsd": 0.0045
+      }
+    },
+    { "type": "error", "message": "Upstream timeout", "code": "OPENROUTER_TIMEOUT" },
+    { "type": "done", "finishReason": "stop" }
+  ],
+  "invalidComponents": [
+    {
+      "id": "",
+      "type": "card",
+      "title": "Empty ID",
+      "props": {}
+    },
+    {
+      "id": "cmp_bad_type",
+      "type": "carousel",
+      "title": "Unsupported",
+      "props": {}
+    },
+    {
+      "id": "cmp_bad_chart",
+      "type": "chart",
+      "title": "Missing Series",
+      "props": {
+        "chartType": "radar",
+        "xKey": "x",
+        "series": [{ "key": "y", "label": "Y" }],
+        "data": []
+      }
+    },
+    {
+      "id": "cmp_empty_series",
+      "type": "chart",
+      "title": "Empty Series",
+      "props": {
+        "chartType": "line",
+        "xKey": "x",
+        "series": [],
+        "data": []
+      }
+    },
+    {
+      "id": "cmp_empty_cols",
+      "type": "table",
+      "title": "Empty Columns",
+      "props": {
+        "columns": [],
+        "rows": []
+      }
+    },
+    {
+      "id": "cmp_blank_diagram",
+      "type": "diagram",
+      "title": "Blank Diagram",
+      "props": {
+        "format": "mermaid",
+        "code": "   \n  "
+      }
+    },
+    {
+      "id": "cmp_bad_lines",
+      "type": "code",
+      "title": "Invalid Highlight Line",
+      "props": {
+        "language": "ts",
+        "code": "const x = 1;",
+        "highlightLines": [0]
+      }
+    },
+    {
+      "id": "cmp_extra_prop",
+      "type": "card",
+      "title": "Unknown Field",
+      "props": {
+        "unknownField": true
+      }
+    }
+  ],
+  "invalidEvents": [
+    { "type": "unknown_event" },
+    {
+      "type": "telemetry",
+      "telemetry": {
+        "model": "gpt-4o-mini",
+        "latencyMs": -10,
+        "promptTokens": 10,
+        "completionTokens": 5,
+        "totalTokens": 15,
+        "estimatedCostUsd": 0.001
+      }
+    },
+    {
+      "type": "telemetry",
+      "telemetry": {
+        "model": "gpt-4o-mini",
+        "latencyMs": 100,
+        "promptTokens": true,
+        "completionTokens": 5,
+        "totalTokens": 15,
+        "estimatedCostUsd": 0.001
+      }
+    },
+    {
+      "type": "error",
+      "message": ""
+    }
+  ]
+}

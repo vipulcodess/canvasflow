@@ -1,8 +1,3 @@
-export type UIComponentType = "chart" | "table" | "card" | "diagram" | "code";
-
-export interface UIComponentEvent {
-  id: string;
-  type: UIComponentType;
-  title: string;
-  props: Record<string, unknown>;
-}
+export * from "./components.js";
+export * from "./events.js";
+export * from "./validate.js";
