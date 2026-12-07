@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "echo 'FastAPI dev placeholder (Day 5)'",
-    "lint": "python3 -m py_compile app/main.py",
-    "typecheck": "python3 -m py_compile app/main.py",
-    "test": "python3 -m unittest discover -s tests"
+    "dev": "if [ -x .venv/bin/uvicorn ]; then .venv/bin/uvicorn app.main:app --reload --port 8000; else uvicorn app.main:app --reload --port 8000; fi",
+    "lint": "if [ -x .venv/bin/ruff ]; then .venv/bin/ruff check .; else ruff check .; fi",
+    "typecheck": "if [ -x .venv/bin/mypy ]; then .venv/bin/mypy app; else mypy app; fi",
+    "test": "if [ -x .venv/bin/pytest ]; then .venv/bin/pytest; else pytest; fi"
   }
 }

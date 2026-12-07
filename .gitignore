@@ -5,6 +5,10 @@ dist/
 build/
 __pycache__/
 .venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
 *.pyc
 .env
 .env.local
