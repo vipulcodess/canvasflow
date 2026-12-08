@@ -5,7 +5,7 @@
 - [x] **Day 4:** Scaffold `apps/web` (Next.js App Router + Tailwind) with Clerk Auth + Organization switcher UI.
 - [x] **Day 5:** Scaffold `apps/api` (FastAPI) with `/health`, CORS, Clerk JWT verification middleware, and pytest setup.
 - [x] **Day 6:** Define shared OpenUI component schemas (Chart, Table, Card, Diagram, CodeBlock) in `packages/schemas` (TypeScript + Pydantic).
-- [ ] **Day 7:** Implement OpenRouter client in `apps/api` with multi-model routing (fast router model vs. reasoning/UI model) and cost/token tracking.
+- [x] **Day 7:** Implement OpenRouter client in `apps/api` with multi-model routing (fast router model vs. reasoning/UI model) and cost/token tracking.
 - [ ] **Day 8:** Build SSE streaming endpoint (`/api/chat/stream`) emitting structured UI component events + text deltas.
 - [ ] **Day 9:** Build frontend Generative UI renderer in `apps/web` that renders streamed Chart, Table, Card, and Diagram components live.
 

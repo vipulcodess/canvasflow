@@ -47,6 +47,17 @@ class Settings(BaseSettings):
     clerk_issuer: str | None = None
     clerk_authorized_parties: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
+    openrouter_api_key: str | None = None
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_app_url: str = "http://localhost:3000"
+    openrouter_app_title: str = "CanvasFlow"
+    openrouter_timeout_seconds: float = 60.0
+    openrouter_max_retries: int = 1
+    openrouter_router_model: str = "google/gemini-2.0-flash-001"
+    openrouter_fast_model: str = "openai/gpt-4o-mini"
+    openrouter_reasoning_model: str = "anthropic/claude-3.7-sonnet"
+    openrouter_enable_llm_routing: bool = True
+
     public_paths: tuple[str, ...] = ("/health", "/docs", "/openapi.json", "/redoc")
 
     @field_validator("cors_origins", "clerk_authorized_parties", mode="before")

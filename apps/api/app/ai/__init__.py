@@ -1,0 +1,61 @@
+"""OpenRouter AI client, multi-model routing, and cost/token tracking."""
+
+from app.ai.openrouter import (
+    ChatCompletionResult,
+    ChatMessage,
+    MessageRole,
+    OpenRouterClient,
+    OpenRouterConfigError,
+    OpenRouterError,
+    OpenRouterRateLimitError,
+    OpenRouterUpstreamError,
+    StreamChunk,
+)
+from app.ai.router import (
+    ModelRouter,
+    RoutedCompletionResult,
+    RouteDecision,
+    RouteTier,
+    RoutingConfig,
+    RoutingStrategy,
+    classify_prompt_heuristic,
+)
+from app.ai.tracking import (
+    DEFAULT_MODEL_PRICING,
+    ModelPricing,
+    ModelUsageAggregate,
+    PricingCatalog,
+    TelemetrySummary,
+    TokenUsage,
+    UsageRecord,
+    UsageTracker,
+    parse_usage,
+)
+
+__all__ = [
+    "DEFAULT_MODEL_PRICING",
+    "ChatCompletionResult",
+    "ChatMessage",
+    "MessageRole",
+    "ModelPricing",
+    "ModelRouter",
+    "ModelUsageAggregate",
+    "OpenRouterClient",
+    "OpenRouterConfigError",
+    "OpenRouterError",
+    "OpenRouterRateLimitError",
+    "OpenRouterUpstreamError",
+    "PricingCatalog",
+    "RouteDecision",
+    "RouteTier",
+    "RoutedCompletionResult",
+    "RoutingConfig",
+    "RoutingStrategy",
+    "StreamChunk",
+    "TelemetrySummary",
+    "TokenUsage",
+    "UsageRecord",
+    "UsageTracker",
+    "classify_prompt_heuristic",
+    "parse_usage",
+]
