@@ -287,3 +287,74 @@ def test_model_router_from_settings() -> None:
     assert router.config.fast_model == "openai/gpt-4o-mini"
     assert router.config.reasoning_model == "openai/gpt-4o"
     assert router.config.enable_llm_routing is False
+
+
+async def test_model_router_stream_tracks_usage_and_telemetry() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        if body["model"] == "google/gemini-2.0-flash-001":
+            return httpx.Response(
+                200,
+                json={
+                    "model": "google/gemini-2.0-flash-001",
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {
+                                "role": "assistant",
+                                "content": '{"tier": "fast", "reason": "Quick greeting"}',
+                            },
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 30, "completion_tokens": 10, "cost": 0.00001},
+                },
+            )
+        c1 = json.dumps(
+            {"model": "openai/gpt-4o-mini", "choices": [{"delta": {"content": "Hi!"}}]}
+        )
+        c2 = json.dumps(
+            {
+                "model": "openai/gpt-4o-mini",
+                "choices": [{"delta": {}, "finish_reason": "stop"}],
+            }
+        )
+        c3 = json.dumps(
+            {
+                "model": "openai/gpt-4o-mini",
+                "choices": [],
+                "usage": {"prompt_tokens": 15, "completion_tokens": 5, "cost": 0.00002},
+            }
+        )
+        sse_payload = f"data: {c1}\n\ndata: {c2}\n\ndata: {c3}\n\ndata: [DONE]\n\n".encode()
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=sse_payload,
+        )
+
+    http = httpx.AsyncClient(
+        base_url="https://openrouter.ai/api/v1",
+        transport=httpx.MockTransport(handler),
+    )
+    client = OpenRouterClient(api_key="sk-or-test", http_client=http)
+    router = ModelRouter(client=client)
+    session_tracker = UsageTracker()
+
+    routed_stream = await router.stream(
+        [ChatMessage(role="user", content="Hi!")],
+        tracker=session_tracker,
+    )
+    deltas = [chunk.delta async for chunk in routed_stream]
+    await http.aclose()
+
+    telemetry = routed_stream.build_telemetry()
+    assert "".join(deltas) == "Hi!"
+    assert routed_stream.decision.tier == "fast"
+    assert routed_stream.finish_reason == "stop"
+    assert telemetry.model == "openai/gpt-4o-mini"
+    assert telemetry.router_model == "google/gemini-2.0-flash-001"
+    assert telemetry.prompt_tokens == 45
+    assert telemetry.completion_tokens == 15
+    assert telemetry.total_tokens == 60
+    assert telemetry.estimated_cost_usd == pytest.approx(0.00003)
+    assert len(session_tracker.records) == 2

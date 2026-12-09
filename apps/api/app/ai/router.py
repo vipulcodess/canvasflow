@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.ai.openrouter import ChatCompletionResult, ChatMessage, OpenRouterClient, OpenRouterError
+from app.ai.openrouter import (
+    ChatCompletionResult,
+    ChatMessage,
+    OpenRouterClient,
+    OpenRouterError,
+    StreamChunk,
+)
 from app.ai.tracking import TelemetrySummary, TokenUsage, UsageTracker
 
 if TYPE_CHECKING:
@@ -67,6 +74,64 @@ class RoutedCompletionResult(BaseModel):
     decision: RouteDecision
     completion: ChatCompletionResult
     telemetry: TelemetrySummary
+
+
+class RoutedStream:
+    """Async iterable stream bound to a ModelRouter decision and turn UsageTracker."""
+
+    def __init__(
+        self,
+        *,
+        decision: RouteDecision,
+        turn_tracker: UsageTracker,
+        session_tracker: UsageTracker | None,
+        chunks: AsyncIterator[StreamChunk],
+    ) -> None:
+        self.decision = decision
+        self.active_model: str = decision.selected_model
+        self.finish_reason: str | None = None
+        self._turn_tracker = turn_tracker
+        self._session_tracker = session_tracker
+        self._chunks = chunks
+        self._finalized = False
+
+    async def __aiter__(self) -> AsyncIterator[StreamChunk]:
+        started = time.perf_counter()
+        final_usage: TokenUsage | None = None
+        try:
+            async for chunk in self._chunks:
+                if chunk.model:
+                    self.active_model = chunk.model
+                if chunk.finish_reason:
+                    self.finish_reason = chunk.finish_reason
+                if chunk.usage is not None:
+                    final_usage = chunk.usage
+                yield chunk
+        finally:
+            if not self._finalized:
+                self._finalized = True
+                latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
+                self._turn_tracker.record(
+                    step="generation",
+                    model=self.active_model,
+                    latency_ms=latency_ms,
+                    usage=final_usage or TokenUsage(),
+                )
+                if self._session_tracker is not None:
+                    for entry in self._turn_tracker.records:
+                        self._session_tracker.record(
+                            step=entry.step,
+                            model=entry.model,
+                            latency_ms=entry.latency_ms,
+                            usage=entry.usage,
+                        )
+
+    def build_telemetry(self) -> TelemetrySummary:
+        """Build combined TelemetrySummary for the routed streaming turn."""
+        return self._turn_tracker.build_telemetry(
+            model=self.active_model,
+            router_model=self.decision.router_model,
+        )
 
 
 def _latest_user_prompt(messages: Sequence[ChatMessage]) -> str:
@@ -326,4 +391,39 @@ class ModelRouter:
             decision=decision,
             completion=completion,
             telemetry=telemetry,
+        )
+
+    async def stream(
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        requested_model: str | None = None,
+        has_attachments: bool = False,
+        require_structured_ui: bool = False,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        response_format: Mapping[str, Any] | None = None,
+        tracker: UsageTracker | None = None,
+    ) -> RoutedStream:
+        """Route the request and return a tracked async stream over OpenRouter chunks."""
+        turn_tracker = UsageTracker()
+        decision = await self.route(
+            messages,
+            requested_model=requested_model,
+            has_attachments=has_attachments,
+            require_structured_ui=require_structured_ui,
+            tracker=turn_tracker,
+        )
+        chunks = self._client.stream_complete(
+            model=decision.selected_model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format=response_format,
+        )
+        return RoutedStream(
+            decision=decision,
+            turn_tracker=turn_tracker,
+            session_tracker=tracker,
+            chunks=chunks,
         )

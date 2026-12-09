@@ -39,10 +39,11 @@ python_version = "3.12"
 strict = true
 warn_return_any = true
 warn_unused_configs = true
+mypy_path = ["../../packages/schemas/python"]
 exclude = ["tests/"]
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = [".", "../../packages/schemas/python"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
