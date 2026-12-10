@@ -7,7 +7,7 @@
 - [x] **Day 6:** Define shared OpenUI component schemas (Chart, Table, Card, Diagram, CodeBlock) in `packages/schemas` (TypeScript + Pydantic).
 - [x] **Day 7:** Implement OpenRouter client in `apps/api` with multi-model routing (fast router model vs. reasoning/UI model) and cost/token tracking.
 - [x] **Day 8:** Build SSE streaming endpoint (`/api/chat/stream`) emitting structured UI component events + text deltas.
-- [ ] **Day 9:** Build frontend Generative UI renderer in `apps/web` that renders streamed Chart, Table, Card, and Diagram components live.
+- [x] **Day 9:** Build frontend Generative UI renderer in `apps/web` that renders streamed Chart, Table, Card, and Diagram components live.
 
 ## Week 2: Context, Persistence, Telemetry & Deploy
 - [ ] **Day 10:** Add Cloudflare R2 file upload endpoint + presigned URLs for attaching CSV/JSON/Markdown context to a workspace.

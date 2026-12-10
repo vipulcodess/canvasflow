@@ -1,6 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { Building2, ShieldCheck, Sparkles, UserCheck } from "lucide-react";
 import Link from "next/link";
+import { WorkspaceCanvas } from "@/components/canvas/WorkspaceCanvas";
 import { isClerkServerConfigured } from "@/lib/clerk-config";
 
 export const dynamic = "force-dynamic";
@@ -8,12 +9,12 @@ export const dynamic = "force-dynamic";
 export default async function WorkspacePage() {
   if (!isClerkServerConfigured()) {
     return (
-      <div className="mx-auto max-w-5xl px-4 py-12 sm:px-6">
-        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-6">
-          <h1 className="text-xl font-semibold text-zinc-100">
+      <div className="mx-auto max-w-7xl space-y-6 px-4 py-10 sm:px-6">
+        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-5">
+          <h1 className="text-lg font-semibold text-zinc-100">
             Workspace Shell (Local Preview Mode)
           </h1>
-          <p className="mt-2 text-sm text-zinc-300">
+          <p className="mt-1.5 text-xs text-zinc-300">
             Clerk credentials are not configured yet. Copy{" "}
             <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-amber-300">
               apps/web/.env.example
@@ -22,9 +23,11 @@ export default async function WorkspacePage() {
             <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-amber-300">
               apps/web/.env.local
             </code>{" "}
-            with your Clerk keys to activate sign-in and organization switching.
+            with your Clerk keys to activate sign-in, organization switching, and authenticated FastAPI SSE streaming.
           </p>
         </div>
+
+        <WorkspaceCanvas clerkEnabled={false} />
       </div>
     );
   }
@@ -85,14 +88,11 @@ export default async function WorkspacePage() {
         </div>
       </div>
 
-      <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-950/60 p-10 text-center">
-        <p className="text-sm font-medium text-zinc-300">
-          Generative UI Canvas Ready
-        </p>
-        <p className="mt-1 text-xs text-zinc-500">
-          Streaming OpenUI components (Chart, Table, Card, Diagram) will render here in Day 9.
-        </p>
-      </div>
+      <WorkspaceCanvas
+        clerkEnabled
+        workspaceId={orgId ?? userId}
+        orgSlug={orgSlug ?? null}
+      />
     </div>
   );
 }

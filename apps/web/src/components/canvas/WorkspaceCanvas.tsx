@@ -1,0 +1,607 @@
+"use client";
+
+import { useAuth } from "@clerk/nextjs";
+import {
+  OPENUI_COMPONENT_TYPES,
+  type CardAction,
+  type CardComponent,
+  type StreamEvent,
+  type TelemetryPayload,
+  type UIComponent,
+  type UIComponentType,
+} from "@canvasflow/schemas";
+import {
+  AlertCircle,
+  Play,
+  Send,
+  Sparkles,
+  Square,
+  Trash2,
+} from "lucide-react";
+import { type FormEvent, useCallback, useMemo, useRef, useState } from "react";
+import {
+  ChatStreamError,
+  streamChat,
+  type ChatRequestMessage,
+} from "@/lib/chat-stream";
+import { DEMO_PRESETS, streamDemoChat } from "@/lib/demo-stream";
+import { GenerativeUIRenderer } from "./GenerativeUIRenderer";
+
+export interface ConversationTurn {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  componentIds: string[];
+  error?: string | null;
+  telemetry?: TelemetryPayload | null;
+}
+
+export type StreamTransportFn = (params: {
+  prompt: string;
+  history: ChatRequestMessage[];
+  model: string | null;
+  requireStructuredUi: boolean;
+  workspaceId?: string | null;
+  signal: AbortSignal;
+  useDemo: boolean;
+  onEvent: (event: StreamEvent) => void;
+}) => Promise<void>;
+
+export interface WorkspaceCanvasProps {
+  clerkEnabled: boolean;
+  workspaceId?: string | null;
+  orgSlug?: string | null;
+  streamTransport?: StreamTransportFn;
+}
+
+const MODEL_OPTIONS = [
+  { value: "", label: "Auto Router (Flash -> Sonnet)" },
+  { value: "anthropic/claude-3.7-sonnet", label: "Claude 3.7 Sonnet" },
+  { value: "google/gemini-2.0-flash-001", label: "Gemini 2.0 Flash" },
+  { value: "deepseek/deepseek-r1", label: "DeepSeek R1" },
+] as const;
+
+type FilterType = "all" | UIComponentType;
+
+interface WorkspaceCanvasInnerProps {
+  clerkEnabled: boolean;
+  workspaceId?: string | null;
+  orgSlug?: string | null;
+  getAuthToken?: () => Promise<string | null>;
+  streamTransport?: StreamTransportFn;
+}
+
+export function WorkspaceCanvasInner({
+  clerkEnabled,
+  workspaceId,
+  orgSlug,
+  getAuthToken,
+  streamTransport,
+}: WorkspaceCanvasInnerProps) {
+  const [prompt, setPrompt] = useState("");
+  const [selectedModel, setSelectedModel] = useState("");
+  const [requireStructuredUi, setRequireStructuredUi] = useState(true);
+  const [turns, setTurns] = useState<ConversationTurn[]>([]);
+  const [components, setComponents] = useState<UIComponent[]>([]);
+  const [activeFilter, setActiveFilter] = useState<FilterType>("all");
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [lastTelemetry, setLastTelemetry] = useState<TelemetryPayload | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const filteredComponents = useMemo(() => {
+    if (activeFilter === "all") return components;
+    return components.filter((item) => item.type === activeFilter);
+  }, [activeFilter, components]);
+
+  const componentCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: components.length };
+    for (const type of OPENUI_COMPONENT_TYPES) {
+      counts[type] = 0;
+    }
+    for (const item of components) {
+      counts[item.type] = (counts[item.type] ?? 0) + 1;
+    }
+    return counts;
+  }, [components]);
+
+  const stopStreaming = useCallback(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsStreaming(false);
+  }, []);
+
+  const runPrompt = useCallback(
+    async (rawPrompt: string, options?: { forceDemo?: boolean }) => {
+      const trimmed = rawPrompt.trim();
+      if (!trimmed || isStreaming) {
+        return;
+      }
+
+      const useDemo = options?.forceDemo ?? !clerkEnabled;
+      const userTurnId = `turn_user_${Date.now()}`;
+      const assistantTurnId = `turn_assistant_${Date.now() + 1}`;
+
+      const history: ChatRequestMessage[] = [
+        ...turns
+          .filter((t) => t.content.trim().length > 0)
+          .map((t) => ({ role: t.role, content: t.content })),
+        { role: "user", content: trimmed },
+      ];
+
+      setTurns((prev) => [
+        ...prev,
+        { id: userTurnId, role: "user", content: trimmed, componentIds: [] },
+        { id: assistantTurnId, role: "assistant", content: "", componentIds: [] },
+      ]);
+      setPrompt("");
+      setActionNotice(null);
+      setIsStreaming(true);
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const handleEvent = (event: StreamEvent) => {
+        switch (event.type) {
+          case "text_delta":
+            setTurns((prev) =>
+              prev.map((turn) =>
+                turn.id === assistantTurnId
+                  ? { ...turn, content: turn.content + event.delta }
+                  : turn,
+              ),
+            );
+            break;
+
+          case "component": {
+            const incoming = event.component;
+            setComponents((prev) => {
+              const existingIdx = prev.findIndex((c) => c.id === incoming.id);
+              if (existingIdx >= 0) {
+                const updated = [...prev];
+                updated[existingIdx] = incoming;
+                return updated;
+              }
+              return [...prev, incoming];
+            });
+            setTurns((prev) =>
+              prev.map((turn) =>
+                turn.id === assistantTurnId &&
+                !turn.componentIds.includes(incoming.id)
+                  ? { ...turn, componentIds: [...turn.componentIds, incoming.id] }
+                  : turn,
+              ),
+            );
+            break;
+          }
+
+          case "telemetry":
+            setLastTelemetry(event.telemetry);
+            setTurns((prev) =>
+              prev.map((turn) =>
+                turn.id === assistantTurnId
+                  ? { ...turn, telemetry: event.telemetry }
+                  : turn,
+              ),
+            );
+            break;
+
+          case "error":
+            setTurns((prev) =>
+              prev.map((turn) =>
+                turn.id === assistantTurnId
+                  ? { ...turn, error: event.message }
+                  : turn,
+              ),
+            );
+            break;
+
+          case "done":
+            break;
+        }
+      };
+
+      try {
+        if (streamTransport) {
+          await streamTransport({
+            prompt: trimmed,
+            history,
+            model: selectedModel || null,
+            requireStructuredUi,
+            workspaceId,
+            signal: controller.signal,
+            useDemo,
+            onEvent: handleEvent,
+          });
+        } else if (useDemo) {
+          await streamDemoChat({
+            prompt: trimmed,
+            signal: controller.signal,
+            onEvent: handleEvent,
+          });
+        } else {
+          const token = getAuthToken ? await getAuthToken() : null;
+          await streamChat({
+            token,
+            signal: controller.signal,
+            request: {
+              messages: history,
+              model: selectedModel || null,
+              requireStructuredUi,
+              workspaceId: workspaceId ?? null,
+            },
+            onEvent: handleEvent,
+          });
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        const message =
+          err instanceof ChatStreamError || err instanceof Error
+            ? err.message
+            : "Failed to stream response";
+        setTurns((prev) =>
+          prev.map((turn) =>
+            turn.id === assistantTurnId ? { ...turn, error: message } : turn,
+          ),
+        );
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        setIsStreaming(false);
+      }
+    },
+    [
+      clerkEnabled,
+      getAuthToken,
+      isStreaming,
+      requireStructuredUi,
+      selectedModel,
+      streamTransport,
+      turns,
+      workspaceId,
+    ],
+  );
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void runPrompt(prompt);
+  }
+
+  function handleCardAction(action: CardAction, component: CardComponent) {
+    setActionNotice(
+      `Triggered "${action.label}" (${action.actionId ?? "action"}) from "${component.title}".`,
+    );
+  }
+
+  function handleClearCanvas() {
+    if (isStreaming) return;
+    setComponents([]);
+    setTurns([]);
+    setLastTelemetry(null);
+    setActionNotice(null);
+    setActiveFilter("all");
+  }
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-[minmax(320px,420px)_1fr]">
+      {/* Left pane: Prompt Composer & Streamed Chat Feed */}
+      <section className="flex flex-col rounded-2xl border border-zinc-800 bg-zinc-900/50">
+        <div className="flex items-center justify-between gap-2 border-b border-zinc-800 px-4 py-3">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-100">Copilot Stream</h2>
+            <p className="text-[11px] text-zinc-400">
+              {clerkEnabled
+                ? `Connected to FastAPI SSE (${orgSlug ?? "personal"})`
+                : "Preview Mode · Simulated OpenUI SSE Stream"}
+            </p>
+          </div>
+          {!clerkEnabled ? (
+            <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+              Preview SSE
+            </span>
+          ) : (
+            <button
+              type="button"
+              disabled={isStreaming}
+              onClick={() => void runPrompt(DEMO_PRESETS[0].prompt, { forceDemo: true })}
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-50"
+            >
+              <Play className="h-3 w-3 text-indigo-400" />
+              Demo
+            </button>
+          )}
+        </div>
+
+        <div
+          data-testid="chat-stream-feed"
+          className="flex-1 space-y-3 overflow-y-auto p-4 max-h-[520px] min-h-[280px]"
+        >
+          {turns.length === 0 ? (
+            <div className="space-y-3 rounded-xl border border-dashed border-zinc-800 bg-zinc-950/60 p-4">
+              <p className="text-xs font-medium text-zinc-300">
+                Send a prompt or launch a preset to stream Chart, Table, Card, and Diagram components live:
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {DEMO_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={isStreaming}
+                    onClick={() => void runPrompt(preset.prompt)}
+                    className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-left text-xs text-zinc-200 transition hover:border-indigo-500/50 hover:bg-zinc-800 disabled:opacity-50"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            turns.map((turn) => (
+              <div
+                key={turn.id}
+                data-testid={`chat-turn-${turn.role}`}
+                className={`rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+                  turn.role === "user"
+                    ? "border-indigo-500/30 bg-indigo-500/10 text-zinc-100"
+                    : "border-zinc-800 bg-zinc-950/70 text-zinc-300"
+                }`}
+              >
+                <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  <span>{turn.role === "user" ? "You" : "CanvasFlow"}</span>
+                  {turn.telemetry ? (
+                    <span className="font-mono font-normal text-zinc-500">
+                      {turn.telemetry.latencyMs.toFixed(0)}ms · {turn.telemetry.totalTokens} tok
+                    </span>
+                  ) : null}
+                </div>
+
+                {turn.content ? (
+                  <p className="whitespace-pre-wrap">{turn.content}</p>
+                ) : turn.role === "assistant" && isStreaming ? (
+                  <p className="animate-pulse text-zinc-500">Streaming OpenUI response...</p>
+                ) : null}
+
+                {turn.componentIds.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {turn.componentIds.map((cmpId) => (
+                      <span
+                        key={cmpId}
+                        className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-indigo-300"
+                      >
+                        #{cmpId}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+
+                {turn.error ? (
+                  <div
+                    role="alert"
+                    className="mt-2 flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-rose-200"
+                  >
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                    <span>{turn.error}</span>
+                  </div>
+                ) : null}
+              </div>
+            ))
+          )}
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-2.5 border-t border-zinc-800 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <select
+              aria-label="Model override"
+              value={selectedModel}
+              onChange={(e) => setSelectedModel(e.target.value)}
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+            >
+              {MODEL_OPTIONS.map((opt) => (
+                <option key={opt.value || "auto"} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300">
+              <input
+                type="checkbox"
+                checked={requireStructuredUi}
+                onChange={(e) => setRequireStructuredUi(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-950 accent-indigo-500"
+              />
+              Force OpenUI
+            </label>
+          </div>
+
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              placeholder="Ask for charts, tables, cards, or Mermaid diagrams..."
+              aria-label="Prompt input"
+              className="flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+            />
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={stopStreaming}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 py-2 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                Stop
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!prompt.trim()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Stream
+              </button>
+            )}
+          </div>
+        </form>
+      </section>
+
+      {/* Right pane: Live Generative UI Canvas */}
+      <section className="flex flex-col rounded-2xl border border-zinc-800 bg-zinc-900/30">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <Sparkles className="h-4 w-4 text-indigo-400" />
+            <h2 className="text-sm font-semibold text-zinc-100">
+              Generative UI Canvas
+            </h2>
+            <span
+              data-testid="canvas-component-count"
+              className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-300"
+            >
+              {components.length}
+            </span>
+            {isStreaming ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                Streaming live
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {lastTelemetry ? (
+              <span
+                data-testid="canvas-last-telemetry"
+                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-400"
+              >
+                {lastTelemetry.model} · ${lastTelemetry.estimatedCostUsd.toFixed(4)}
+              </span>
+            ) : null}
+            {components.length > 0 ? (
+              <button
+                type="button"
+                disabled={isStreaming}
+                onClick={handleClearCanvas}
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Clear
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 border-b border-zinc-800/70 px-4 py-2.5">
+          {(["all", ...OPENUI_COMPONENT_TYPES] as const).map((filter) => (
+            <button
+              key={filter}
+              type="button"
+              onClick={() => setActiveFilter(filter)}
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium capitalize transition ${
+                activeFilter === filter
+                  ? "bg-indigo-600 text-white"
+                  : "bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              }`}
+            >
+              {filter} ({componentCounts[filter] ?? 0})
+            </button>
+          ))}
+        </div>
+
+        {actionNotice ? (
+          <div className="mx-4 mt-4 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-200">
+            {actionNotice}
+          </div>
+        ) : null}
+
+        <div data-testid="canvas-component-grid" className="flex-1 space-y-4 p-4">
+          {filteredComponents.length === 0 ? (
+            <div className="flex min-h-[320px] flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-zinc-950/50 p-8 text-center">
+              <p className="text-sm font-medium text-zinc-300">
+                {components.length === 0
+                  ? "No OpenUI components streamed yet"
+                  : `No ${activeFilter} components in this session`}
+              </p>
+              <p className="mt-1 max-w-md text-xs text-zinc-500">
+                {components.length === 0
+                  ? "Ask the copilot on the left or click a preset below to render live Charts, Tables, Cards, and Mermaid Diagrams."
+                  : "Switch the filter tab above to view other streamed components."}
+              </p>
+              {components.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => void runPrompt(DEMO_PRESETS[0].prompt)}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-indigo-500"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Stream Full Component Showcase
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            filteredComponents.map((component, idx) => (
+              <GenerativeUIRenderer
+                key={component.id}
+                component={component}
+                isLive={isStreaming && idx === filteredComponents.length - 1}
+                onCardAction={handleCardAction}
+              />
+            ))
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function ClerkWorkspaceCanvas({
+  workspaceId,
+  orgSlug,
+  streamTransport,
+}: {
+  workspaceId?: string | null;
+  orgSlug?: string | null;
+  streamTransport?: StreamTransportFn;
+}) {
+  const { getToken } = useAuth();
+  const getAuthToken = useCallback(() => getToken(), [getToken]);
+
+  return (
+    <WorkspaceCanvasInner
+      clerkEnabled
+      workspaceId={workspaceId}
+      orgSlug={orgSlug}
+      getAuthToken={getAuthToken}
+      streamTransport={streamTransport}
+    />
+  );
+}
+
+export function WorkspaceCanvas({
+  clerkEnabled,
+  workspaceId,
+  orgSlug,
+  streamTransport,
+}: WorkspaceCanvasProps) {
+  if (clerkEnabled) {
+    return (
+      <ClerkWorkspaceCanvas
+        workspaceId={workspaceId}
+        orgSlug={orgSlug}
+        streamTransport={streamTransport}
+      />
+    );
+  }
+
+  return (
+    <WorkspaceCanvasInner
+      clerkEnabled={false}
+      workspaceId={workspaceId}
+      orgSlug={orgSlug}
+      streamTransport={streamTransport}
+    />
+  );
+}
