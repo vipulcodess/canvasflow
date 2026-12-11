@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from app.ai import OpenRouterClient
 from app.config import Settings
 from app.main import create_app
+from app.storage import R2Client
 from tests.conftest import RSAKeyPair
 
 
@@ -287,3 +288,94 @@ def test_chat_stream_supports_override_camel_case_and_upstream_error_event(
     assert error_events[0].code == "provider_timeout"
     assert isinstance(events[-1], DoneStreamEvent)
     assert events[-1].finish_reason == "error"
+
+
+def test_chat_stream_injects_r2_attachment_context_and_enforces_tenant_scope(
+    rsa_keypair: RSAKeyPair,
+    token_factory: Callable[..., str],
+) -> None:
+    captured_bodies: list[dict[str, Any]] = []
+    object_key = "workspaces/org_2team456/default/abc123def456-metrics.csv"
+
+    def openrouter_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_bodies.append(body)
+        chunk = json.dumps(
+            {
+                "model": "anthropic/claude-3.7-sonnet",
+                "choices": [{"delta": {"content": "Summary ready."}, "finish_reason": "stop"}],
+            }
+        )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=f"data: {chunk}\n\ndata: [DONE]\n\n".encode(),
+        )
+
+    def r2_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith(object_key):
+            return httpx.Response(
+                200,
+                content=b"region,latency_ms\nus-east,42\neu-west,68\n",
+                headers={"Content-Type": "text/csv"},
+            )
+        return httpx.Response(404)
+
+    openrouter_http = httpx.AsyncClient(
+        base_url="https://openrouter.ai/api/v1",
+        transport=httpx.MockTransport(openrouter_handler),
+    )
+    r2_http = httpx.AsyncClient(transport=httpx.MockTransport(r2_handler))
+    settings = Settings(
+        cors_origins=["http://localhost:3000"],
+        clerk_jwt_key=rsa_keypair.public_pem,
+        clerk_issuer="https://clerk.canvasflow.test",
+        clerk_authorized_parties=["http://localhost:3000"],
+        openrouter_api_key="sk-or-test",
+    )
+    r2_client = R2Client(
+        account_id="acct-test",
+        access_key_id="AKIA_TEST",
+        secret_access_key="SECRET_TEST",
+        bucket_name="canvasflow-context",
+        http_client=r2_http,
+    )
+    app = create_app(
+        settings=settings,
+        openrouter_client=OpenRouterClient(api_key="sk-or-test", http_client=openrouter_http),
+        r2_client=r2_client,
+    )
+    test_client = TestClient(app)
+
+    owner_token = token_factory(org_id="org_2team456")
+    other_token = token_factory(org_id="org_intruder")
+
+    forbidden = test_client.post(
+        "/api/chat/stream",
+        headers={"Authorization": f"Bearer {other_token}"},
+        json={
+            "messages": [{"role": "user", "content": "Read file"}],
+            "attachmentKeys": [object_key],
+        },
+    )
+    assert forbidden.status_code == 403
+
+    with test_client.stream(
+        "POST",
+        "/api/chat/stream",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "messages": [{"role": "user", "content": "Analyze metrics"}],
+            "attachmentKeys": [object_key],
+        },
+    ) as response:
+        assert response.status_code == 200
+        raw_sse = response.read().decode("utf-8")
+
+    assert len(captured_bodies) == 1
+    assert captured_bodies[0]["model"] == "anthropic/claude-3.7-sonnet"
+    joined_messages = "\n".join(msg["content"] for msg in captured_bodies[0]["messages"])
+    assert "### Attachment: metrics.csv" in joined_messages
+    assert "us-east,42" in joined_messages
+    frames = _parse_sse_frames(raw_sse)
+    assert any(isinstance(e, TextDeltaEvent) and e.delta == "Summary ready." for _, e in frames)

@@ -14,6 +14,8 @@ from app.auth import ClerkAuthContext, ClerkJWTVerifier, get_current_auth
 from app.chat import router as chat_router
 from app.config import Settings, get_settings
 from app.middleware import ClerkAuthMiddleware
+from app.storage import R2Client
+from app.storage import router as storage_router
 
 
 class HealthResponse(BaseModel):
@@ -39,6 +41,7 @@ def create_app(
     *,
     verifier: ClerkJWTVerifier | None = None,
     openrouter_client: OpenRouterClient | None = None,
+    r2_client: R2Client | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     resolved_settings = settings or get_settings()
@@ -57,6 +60,8 @@ def create_app(
         timeout_seconds=resolved_settings.openrouter_timeout_seconds,
         max_retries=resolved_settings.openrouter_max_retries,
     )
+    owns_r2_client = r2_client is None
+    resolved_r2_client = r2_client or R2Client.from_settings(resolved_settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -65,6 +70,8 @@ def create_app(
         finally:
             if owns_openrouter_client:
                 await resolved_openrouter_client.aclose()
+            if owns_r2_client:
+                await resolved_r2_client.aclose()
 
     application = FastAPI(
         title="CanvasFlow API",
@@ -73,6 +80,7 @@ def create_app(
     )
     application.state.settings = resolved_settings
     application.state.openrouter_client = resolved_openrouter_client
+    application.state.r2_client = resolved_r2_client
 
     @application.get("/health", response_model=HealthResponse, tags=["system"])
     async def health() -> HealthResponse:
@@ -95,6 +103,7 @@ def create_app(
         )
 
     application.include_router(chat_router)
+    application.include_router(storage_router)
 
     # Register ClerkAuthMiddleware before CORSMiddleware so CORS is outermost and
     # still attaches headers to OPTIONS preflight and 401/503 auth error responses.

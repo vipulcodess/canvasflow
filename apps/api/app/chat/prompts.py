@@ -3,8 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from app.ai.openrouter import ChatMessage
+
+
+@dataclass(frozen=True)
+class WorkspaceAttachmentContext:
+    """Decoded text context from an attached workspace R2 file."""
+
+    filename: str
+    content: str
+    key: str | None = None
 
 CANVASFLOW_OPENUI_SYSTEM_PROMPT = """\
 You are CanvasFlow, a Generative UI AI engineering and research copilot.
@@ -37,14 +47,30 @@ def build_chat_messages(
     messages: Sequence[ChatMessage],
     *,
     require_structured_ui: bool = False,
+    attachments: Sequence[WorkspaceAttachmentContext] = (),
 ) -> list[ChatMessage]:
-    """Ensure the CanvasFlow OpenUI system instruction is present for chat generation."""
+    """Ensure the CanvasFlow OpenUI system instruction and attachment context are present."""
     has_openui_instruction = any(
         msg.role == "system" and "openui" in msg.content.lower() for msg in messages
     )
     prepared = [ChatMessage(role=msg.role, content=msg.content) for msg in messages]
     if not has_openui_instruction:
         prepared.insert(0, ChatMessage(role="system", content=CANVASFLOW_OPENUI_SYSTEM_PROMPT))
+
+    if attachments:
+        sections = [
+            f"### Attachment: {item.filename}\n```\n{item.content}\n```"
+            for item in attachments
+        ]
+        prepared.append(
+            ChatMessage(
+                role="system",
+                content=(
+                    "Workspace context files attached by the user:\n\n"
+                    + "\n\n".join(sections)
+                ),
+            )
+        )
 
     if require_structured_ui:
         prepared.append(

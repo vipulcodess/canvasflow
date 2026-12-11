@@ -58,6 +58,15 @@ class Settings(BaseSettings):
     openrouter_reasoning_model: str = "anthropic/claude-3.7-sonnet"
     openrouter_enable_llm_routing: bool = True
 
+    r2_account_id: str | None = None
+    r2_access_key_id: str | None = None
+    r2_secret_access_key: str | None = None
+    r2_bucket_name: str | None = None
+    r2_endpoint_url: str | None = None
+    r2_region: str = "auto"
+    r2_presign_ttl_seconds: int = 900
+    r2_max_upload_bytes: int = 5 * 1024 * 1024
+
     public_paths: tuple[str, ...] = ("/health", "/docs", "/openapi.json", "/redoc")
 
     @field_validator("cors_origins", "clerk_authorized_parties", mode="before")

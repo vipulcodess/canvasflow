@@ -17,6 +17,7 @@ export interface ChatStreamRequest {
   maxTokens?: number | null;
   requireStructuredUi?: boolean;
   hasAttachments?: boolean;
+  attachmentKeys?: string[];
   workspaceId?: string | null;
 }
 

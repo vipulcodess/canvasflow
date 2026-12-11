@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StreamEvent } from "@canvasflow/schemas";
 import {
   WorkspaceCanvas,
+  type FileUploadFn,
   type StreamTransportFn,
 } from "@/components/canvas/WorkspaceCanvas";
 
@@ -142,5 +143,67 @@ describe("WorkspaceCanvas", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("Upstream rate limit exceeded");
     });
     expect(screen.getByText("Partial prose...")).toBeInTheDocument();
+  });
+
+  it("attaches validated CSV/JSON/Markdown context files and sends attachmentKeys when streaming", async () => {
+    const uploadMock = vi.fn<FileUploadFn>(async ({ file }) => ({
+      id: "file_123",
+      key: "workspaces/org_1/ws_1/abc123def456-metrics.csv",
+      filename: file.name,
+      extension: ".csv",
+      sizeBytes: file.size,
+      downloadUrl: "https://acct.r2.cloudflarestorage.com/bucket/metrics.csv?X-Amz-Signature=sig",
+    }));
+
+    const transportMock = vi.fn<StreamTransportFn>(async ({ onEvent }) => {
+      onEvent({ type: "text_delta", delta: "Analyzed attached CSV." });
+      onEvent({ type: "done", finishReason: "stop" });
+    });
+
+    render(
+      <WorkspaceCanvas
+        clerkEnabled={false}
+        workspaceId="ws_1"
+        onUploadFile={uploadMock}
+        streamTransport={transportMock}
+      />,
+    );
+
+    const fileInput = screen.getByLabelText("Attach context file");
+
+    // Reject unsupported extension
+    const badFile = new File(["binary"], "photo.png", { type: "image/png" });
+    fireEvent.change(fileInput, { target: { files: [badFile] } });
+    expect(screen.getByRole("alert")).toHaveTextContent("Unsupported file type");
+
+    // Attach valid CSV file
+    const csvFile = new File(["region,rps\nus,420\n"], "metrics.csv", {
+      type: "text/csv",
+    });
+    fireEvent.change(fileInput, { target: { files: [csvFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("attachment-chip-metrics.csv")).toBeInTheDocument();
+    });
+    expect(uploadMock).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByLabelText("Open presigned URL for metrics.csv"),
+    ).toHaveAttribute(
+      "href",
+      "https://acct.r2.cloudflarestorage.com/bucket/metrics.csv?X-Amz-Signature=sig",
+    );
+
+    fireEvent.change(screen.getByLabelText("Prompt input"), {
+      target: { value: "Chart the CSV regions" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Stream$/i }));
+
+    await waitFor(() => {
+      expect(transportMock).toHaveBeenCalledTimes(1);
+    });
+    expect(transportMock.mock.calls[0][0].hasAttachments).toBe(true);
+    expect(transportMock.mock.calls[0][0].attachmentKeys).toEqual([
+      "workspaces/org_1/ws_1/abc123def456-metrics.csv",
+    ]);
   });
 });

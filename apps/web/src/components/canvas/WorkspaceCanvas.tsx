@@ -12,19 +12,37 @@ import {
 } from "@canvasflow/schemas";
 import {
   AlertCircle,
+  ExternalLink,
+  FileText,
+  Paperclip,
   Play,
   Send,
   Sparkles,
   Square,
   Trash2,
+  X,
 } from "lucide-react";
-import { type FormEvent, useCallback, useMemo, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type FormEvent,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ChatStreamError,
   streamChat,
   type ChatRequestMessage,
 } from "@/lib/chat-stream";
 import { DEMO_PRESETS, streamDemoChat } from "@/lib/demo-stream";
+import {
+  deleteWorkspaceFile,
+  formatBytes,
+  getFileExtension,
+  uploadWorkspaceFile,
+  validateContextFileSelection,
+} from "@/lib/files-api";
 import { GenerativeUIRenderer } from "./GenerativeUIRenderer";
 
 export interface ConversationTurn {
@@ -36,11 +54,28 @@ export interface ConversationTurn {
   telemetry?: TelemetryPayload | null;
 }
 
+export interface WorkspaceAttachment {
+  id: string;
+  key?: string;
+  filename: string;
+  extension: string;
+  sizeBytes: number;
+  downloadUrl?: string;
+  preview?: string | null;
+}
+
+export type FileUploadFn = (params: {
+  file: File;
+  workspaceId?: string | null;
+}) => Promise<WorkspaceAttachment>;
+
 export type StreamTransportFn = (params: {
   prompt: string;
   history: ChatRequestMessage[];
   model: string | null;
   requireStructuredUi: boolean;
+  hasAttachments?: boolean;
+  attachmentKeys?: string[];
   workspaceId?: string | null;
   signal: AbortSignal;
   useDemo: boolean;
@@ -52,6 +87,7 @@ export interface WorkspaceCanvasProps {
   workspaceId?: string | null;
   orgSlug?: string | null;
   streamTransport?: StreamTransportFn;
+  onUploadFile?: FileUploadFn;
 }
 
 const MODEL_OPTIONS = [
@@ -69,6 +105,7 @@ interface WorkspaceCanvasInnerProps {
   orgSlug?: string | null;
   getAuthToken?: () => Promise<string | null>;
   streamTransport?: StreamTransportFn;
+  onUploadFile?: FileUploadFn;
 }
 
 export function WorkspaceCanvasInner({
@@ -77,6 +114,7 @@ export function WorkspaceCanvasInner({
   orgSlug,
   getAuthToken,
   streamTransport,
+  onUploadFile,
 }: WorkspaceCanvasInnerProps) {
   const [prompt, setPrompt] = useState("");
   const [selectedModel, setSelectedModel] = useState("");
@@ -87,7 +125,11 @@ export function WorkspaceCanvasInner({
   const [isStreaming, setIsStreaming] = useState(false);
   const [lastTelemetry, setLastTelemetry] = useState<TelemetryPayload | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<WorkspaceAttachment[]>([]);
+  const [isUploadingFile, setIsUploadingFile] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const filteredComponents = useMemo(() => {
     if (activeFilter === "all") return components;
@@ -201,6 +243,11 @@ export function WorkspaceCanvasInner({
         }
       };
 
+      const attachmentKeys = attachments
+        .map((item) => item.key)
+        .filter((key): key is string => Boolean(key));
+      const hasAttachments = attachments.length > 0;
+
       try {
         if (streamTransport) {
           await streamTransport({
@@ -208,6 +255,8 @@ export function WorkspaceCanvasInner({
             history,
             model: selectedModel || null,
             requireStructuredUi,
+            hasAttachments,
+            attachmentKeys,
             workspaceId,
             signal: controller.signal,
             useDemo,
@@ -228,6 +277,8 @@ export function WorkspaceCanvasInner({
               messages: history,
               model: selectedModel || null,
               requireStructuredUi,
+              hasAttachments,
+              attachmentKeys,
               workspaceId: workspaceId ?? null,
             },
             onEvent: handleEvent,
@@ -254,6 +305,7 @@ export function WorkspaceCanvasInner({
       }
     },
     [
+      attachments,
       clerkEnabled,
       getAuthToken,
       isStreaming,
@@ -264,6 +316,82 @@ export function WorkspaceCanvasInner({
       workspaceId,
     ],
   );
+
+  async function handleFileSelect(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) {
+      return;
+    }
+
+    const validation = validateContextFileSelection(file);
+    if (!validation.valid) {
+      setAttachmentError(validation.error ?? "Invalid context file");
+      return;
+    }
+
+    setAttachmentError(null);
+    setIsUploadingFile(true);
+    try {
+      if (onUploadFile) {
+        const uploaded = await onUploadFile({ file, workspaceId });
+        setAttachments((prev) => [...prev, uploaded]);
+      } else if (clerkEnabled) {
+        const token = getAuthToken ? await getAuthToken() : null;
+        const uploaded = await uploadWorkspaceFile({
+          file,
+          workspaceId,
+          token,
+        });
+        setAttachments((prev) => [
+          ...prev,
+          {
+            id: uploaded.fileId,
+            key: uploaded.key,
+            filename: uploaded.filename,
+            extension: uploaded.extension,
+            sizeBytes: uploaded.sizeBytes,
+            downloadUrl: uploaded.downloadUrl,
+            preview: uploaded.preview,
+          },
+        ]);
+      } else {
+        const text = await file.text();
+        const ext = validation.extension ?? getFileExtension(file.name);
+        if (ext === ".json") {
+          JSON.parse(text);
+        }
+        setAttachments((prev) => [
+          ...prev,
+          {
+            id: `local_${Date.now()}_${prev.length}`,
+            filename: file.name,
+            extension: ext,
+            sizeBytes: file.size,
+            preview: text.slice(0, 300),
+          },
+        ]);
+      }
+    } catch (err) {
+      setAttachmentError(
+        err instanceof Error ? err.message : "Failed to attach context file",
+      );
+    } finally {
+      setIsUploadingFile(false);
+    }
+  }
+
+  async function handleRemoveAttachment(attachment: WorkspaceAttachment) {
+    setAttachments((prev) => prev.filter((item) => item.id !== attachment.id));
+    if (attachment.key && clerkEnabled && !onUploadFile) {
+      try {
+        const token = getAuthToken ? await getAuthToken() : null;
+        await deleteWorkspaceFile({ key: attachment.key, token });
+      } catch {
+        // Best-effort cleanup in R2; chip is already detached from prompt state.
+      }
+    }
+  }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -393,18 +521,38 @@ export function WorkspaceCanvasInner({
 
         <form onSubmit={handleSubmit} className="space-y-2.5 border-t border-zinc-800 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <select
-              aria-label="Model override"
-              value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
-              className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
-            >
-              {MODEL_OPTIONS.map((opt) => (
-                <option key={opt.value || "auto"} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Model override"
+                value={selectedModel}
+                onChange={(e) => setSelectedModel(e.target.value)}
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+              >
+                {MODEL_OPTIONS.map((opt) => (
+                  <option key={opt.value || "auto"} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,.json,.md,.markdown"
+                aria-label="Attach context file"
+                onChange={(e) => void handleFileSelect(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={isUploadingFile || isStreaming}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-indigo-500/50 hover:text-zinc-100 disabled:opacity-50"
+              >
+                <Paperclip className="h-3.5 w-3.5 text-indigo-400" />
+                {isUploadingFile ? "Uploading..." : "Attach Context"}
+              </button>
+            </div>
 
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300">
               <input
@@ -416,6 +564,65 @@ export function WorkspaceCanvasInner({
               Force OpenUI
             </label>
           </div>
+
+          {attachmentError ? (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-200"
+            >
+              <span>{attachmentError}</span>
+              <button
+                type="button"
+                aria-label="Dismiss attachment error"
+                onClick={() => setAttachmentError(null)}
+                className="text-rose-300 hover:text-rose-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : null}
+
+          {attachments.length > 0 ? (
+            <div
+              data-testid="workspace-attachments-list"
+              className="flex flex-wrap gap-1.5"
+            >
+              {attachments.map((item) => (
+                <span
+                  key={item.id}
+                  data-testid={`attachment-chip-${item.filename}`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2 py-1 text-[11px] text-indigo-200"
+                >
+                  <FileText className="h-3 w-3 text-indigo-300" />
+                  <span className="max-w-[140px] truncate font-medium">
+                    {item.filename}
+                  </span>
+                  <span className="font-mono text-[10px] text-indigo-300/80">
+                    {formatBytes(item.sizeBytes)}
+                  </span>
+                  {item.downloadUrl ? (
+                    <a
+                      href={item.downloadUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label={`Open presigned URL for ${item.filename}`}
+                      className="text-indigo-300 hover:text-white"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label={`Remove ${item.filename}`}
+                    onClick={() => void handleRemoveAttachment(item)}
+                    className="text-indigo-300 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
 
           <div className="flex gap-2">
             <input
@@ -561,10 +768,12 @@ function ClerkWorkspaceCanvas({
   workspaceId,
   orgSlug,
   streamTransport,
+  onUploadFile,
 }: {
   workspaceId?: string | null;
   orgSlug?: string | null;
   streamTransport?: StreamTransportFn;
+  onUploadFile?: FileUploadFn;
 }) {
   const { getToken } = useAuth();
   const getAuthToken = useCallback(() => getToken(), [getToken]);
@@ -576,6 +785,7 @@ function ClerkWorkspaceCanvas({
       orgSlug={orgSlug}
       getAuthToken={getAuthToken}
       streamTransport={streamTransport}
+      onUploadFile={onUploadFile}
     />
   );
 }
@@ -585,6 +795,7 @@ export function WorkspaceCanvas({
   workspaceId,
   orgSlug,
   streamTransport,
+  onUploadFile,
 }: WorkspaceCanvasProps) {
   if (clerkEnabled) {
     return (
@@ -592,6 +803,7 @@ export function WorkspaceCanvas({
         workspaceId={workspaceId}
         orgSlug={orgSlug}
         streamTransport={streamTransport}
+        onUploadFile={onUploadFile}
       />
     );
   }
@@ -602,6 +814,7 @@ export function WorkspaceCanvas({
       workspaceId={workspaceId}
       orgSlug={orgSlug}
       streamTransport={streamTransport}
+      onUploadFile={onUploadFile}
     />
   );
 }
