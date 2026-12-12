@@ -11,7 +11,7 @@
 
 ## Week 2: Context, Persistence, Telemetry & Deploy
 - [x] **Day 10:** Add Cloudflare R2 file upload endpoint + presigned URLs for attaching CSV/JSON/Markdown context to a workspace.
-- [ ] **Day 11:** Add workspace session persistence (D1/SQLite) scoped by Clerk `org_id` / `user_id`.
+- [x] **Day 11:** Add workspace session persistence (D1/SQLite) scoped by Clerk `org_id` / `user_id`.
 - [ ] **Day 12:** Build per-message telemetry drawer showing model selected, latency (ms), token count, and estimated USD cost.
 - [ ] **Day 13:** Add interactive table editing & CSV export on streamed UI components.
 - [ ] **Day 14:** Write end-to-end integration tests for FastAPI streaming + schema validation and Next.js component rendering.

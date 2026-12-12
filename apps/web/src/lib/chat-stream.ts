@@ -19,6 +19,7 @@ export interface ChatStreamRequest {
   hasAttachments?: boolean;
   attachmentKeys?: string[];
   workspaceId?: string | null;
+  sessionId?: string | null;
 }
 
 export class ChatStreamError extends Error {

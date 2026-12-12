@@ -1,3 +1,4 @@
+import { buildAuthHeaders, parseApiErrorDetail } from "./api-client";
 import { ChatStreamError, getApiBaseUrl } from "./chat-stream";
 
 export const ALLOWED_CONTEXT_EXTENSIONS = [
@@ -101,31 +102,8 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-async function parseErrorDetail(response: Response): Promise<string> {
-  try {
-    const text = await response.text();
-    if (!text) {
-      return `File request failed with status ${response.status}`;
-    }
-    const parsed = JSON.parse(text) as { detail?: unknown; message?: unknown };
-    if (typeof parsed.detail === "string" && parsed.detail.length > 0) {
-      return parsed.detail;
-    }
-    if (typeof parsed.message === "string" && parsed.message.length > 0) {
-      return parsed.message;
-    }
-    return text;
-  } catch {
-    return `File request failed with status ${response.status}`;
-  }
-}
-
-function buildAuthHeaders(token?: string | null): Record<string, string> {
-  const headers: Record<string, string> = {};
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
+function parseErrorDetail(response: Response): Promise<string> {
+  return parseApiErrorDetail(response, "File request");
 }
 
 export interface UploadWorkspaceFileOptions {

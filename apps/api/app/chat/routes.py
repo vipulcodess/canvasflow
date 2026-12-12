@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from pathlib import Path
 
 from canvasflow_schemas import (
+    ComponentStreamEvent,
     DoneStreamEvent,
     ErrorStreamEvent,
     StreamEvent,
     TelemetryPayload,
     TelemetryStreamEvent,
+    TextDeltaEvent,
+    UIComponent,
 )
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -22,6 +26,7 @@ from app.auth import ClerkAuthContext, get_current_auth
 from app.chat.parser import OpenUIStreamParser
 from app.chat.prompts import WorkspaceAttachmentContext, build_chat_messages
 from app.config import Settings, get_settings
+from app.db import BaseSQLSessionStore, SessionScope, SessionStoreError
 from app.storage import R2Client, R2Error, assert_tenant_object_key
 
 _MAX_ATTACHMENT_CHARS = 24_000
@@ -52,6 +57,7 @@ class ChatStreamRequest(BaseModel):
     has_attachments: bool = False
     attachment_keys: list[str] = Field(default_factory=list, max_length=10)
     workspace_id: str | None = None
+    session_id: str | None = Field(default=None, max_length=64)
 
 
 def format_sse_event(event: StreamEvent) -> str:
@@ -154,6 +160,44 @@ async def stream_chat(
     )
     has_attachments = payload.has_attachments or bool(attachments)
 
+    session_store: BaseSQLSessionStore | None = None
+    session_scope: SessionScope | None = None
+    active_session_id: str | None = None
+
+    if payload.session_id is not None and payload.session_id.strip():
+        candidate_store = getattr(request.app.state, "session_store", None)
+        if not isinstance(candidate_store, BaseSQLSessionStore):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Workspace session store is not initialized",
+            )
+        session_store = candidate_store
+        session_scope = SessionScope(user_id=auth.user_id, org_id=auth.org_id)
+        try:
+            existing_session = await session_store.get_session(
+                session_scope, payload.session_id
+            )
+        except SessionStoreError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        if existing_session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Workspace session not found",
+            )
+        active_session_id = existing_session.id
+        latest_message = payload.messages[-1]
+        if latest_message.role == "user":
+            await session_store.append_turn(
+                session_scope,
+                active_session_id,
+                role="user",
+                content=latest_message.content,
+                auto_title_from_prompt=latest_message.content,
+                selected_model=payload.model,
+                update_selected_model="model" in payload.model_fields_set,
+                require_structured_ui=payload.require_structured_ui,
+            )
+
     prepared_messages = build_chat_messages(
         payload.messages,
         require_structured_ui=payload.require_structured_ui,
@@ -162,6 +206,45 @@ async def stream_chat(
 
     async def event_generator() -> AsyncIterator[str]:
         parser = OpenUIStreamParser()
+        assistant_parts: list[str] = []
+        emitted_components: dict[str, UIComponent] = {}
+        emitted_component_ids: list[str] = []
+        captured_telemetry: TelemetryPayload | None = None
+        captured_error: str | None = None
+
+        def record_event(event: StreamEvent) -> str:
+            nonlocal captured_telemetry, captured_error
+            if isinstance(event, TextDeltaEvent):
+                assistant_parts.append(event.delta)
+            elif isinstance(event, ComponentStreamEvent):
+                cmp = event.component
+                emitted_components[cmp.id] = cmp
+                if cmp.id not in emitted_component_ids:
+                    emitted_component_ids.append(cmp.id)
+            elif isinstance(event, TelemetryStreamEvent):
+                captured_telemetry = event.telemetry
+            elif isinstance(event, ErrorStreamEvent):
+                captured_error = event.message
+            return format_sse_event(event)
+
+        async def persist_assistant_turn() -> None:
+            if (
+                session_store is None
+                or session_scope is None
+                or active_session_id is None
+            ):
+                return
+            await session_store.append_turn(
+                session_scope,
+                active_session_id,
+                role="assistant",
+                content="".join(assistant_parts),
+                component_ids=emitted_component_ids,
+                components=list(emitted_components.values()),
+                error=captured_error,
+                telemetry=captured_telemetry,
+            )
+
         try:
             routed_stream = await model_router.stream(
                 prepared_messages,
@@ -174,13 +257,13 @@ async def stream_chat(
             async for chunk in routed_stream:
                 if chunk.delta:
                     for parsed_event in parser.feed(chunk.delta):
-                        yield format_sse_event(parsed_event)
+                        yield record_event(parsed_event)
 
             for parsed_event in parser.flush():
-                yield format_sse_event(parsed_event)
+                yield record_event(parsed_event)
 
             telemetry_summary = routed_stream.build_telemetry()
-            yield format_sse_event(
+            yield record_event(
                 TelemetryStreamEvent(
                     telemetry=TelemetryPayload(
                         model=telemetry_summary.model,
@@ -193,23 +276,28 @@ async def stream_chat(
                     )
                 )
             )
+            await persist_assistant_turn()
             yield format_sse_event(
                 DoneStreamEvent(finish_reason=routed_stream.finish_reason or "stop")
             )
         except OpenRouterError as exc:
             for parsed_event in parser.flush():
-                yield format_sse_event(parsed_event)
-            yield format_sse_event(ErrorStreamEvent(message=exc.detail, code=exc.code))
+                yield record_event(parsed_event)
+            yield record_event(ErrorStreamEvent(message=exc.detail, code=exc.code))
+            with suppress(SessionStoreError):
+                await persist_assistant_turn()
             yield format_sse_event(DoneStreamEvent(finish_reason="error"))
         except Exception:
             for parsed_event in parser.flush():
-                yield format_sse_event(parsed_event)
-            yield format_sse_event(
+                yield record_event(parsed_event)
+            yield record_event(
                 ErrorStreamEvent(
                     message="Unexpected error while streaming chat response",
                     code="INTERNAL_STREAM_ERROR",
                 )
             )
+            with suppress(SessionStoreError):
+                await persist_assistant_turn()
             yield format_sse_event(DoneStreamEvent(finish_reason="error"))
 
     return StreamingResponse(

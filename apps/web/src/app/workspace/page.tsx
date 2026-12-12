@@ -89,6 +89,7 @@ export default async function WorkspacePage() {
       </div>
 
       <WorkspaceCanvas
+        key={orgId ?? userId}
         clerkEnabled
         workspaceId={orgId ?? userId}
         orgSlug={orgSlug ?? null}

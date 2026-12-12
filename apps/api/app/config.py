@@ -67,6 +67,13 @@ class Settings(BaseSettings):
     r2_presign_ttl_seconds: int = 900
     r2_max_upload_bytes: int = 5 * 1024 * 1024
 
+    session_db_backend: str = "auto"
+    sqlite_db_path: str = ".data/canvasflow.db"
+    d1_account_id: str | None = None
+    d1_database_id: str | None = None
+    d1_api_token: str | None = None
+    d1_base_url: str = "https://api.cloudflare.com/client/v4"
+
     public_paths: tuple[str, ...] = ("/health", "/docs", "/openapi.json", "/redoc")
 
     @field_validator("cors_origins", "clerk_authorized_parties", mode="before")

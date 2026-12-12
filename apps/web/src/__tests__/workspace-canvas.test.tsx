@@ -4,8 +4,10 @@ import type { StreamEvent } from "@canvasflow/schemas";
 import {
   WorkspaceCanvas,
   type FileUploadFn,
+  type SessionTransport,
   type StreamTransportFn,
 } from "@/components/canvas/WorkspaceCanvas";
+import type { WorkspaceSessionDetail } from "@/lib/sessions-api";
 
 const MOCK_EVENTS: StreamEvent[] = [
   { type: "text_delta", delta: "Generating live workspace components..." },
@@ -205,5 +207,132 @@ describe("WorkspaceCanvas", () => {
     expect(transportMock.mock.calls[0][0].attachmentKeys).toEqual([
       "workspaces/org_1/ws_1/abc123def456-metrics.csv",
     ]);
+  });
+
+  it("hydrates persisted sessions, creates a new session on prompt, and deletes sessions", async () => {
+    const existingDetail: WorkspaceSessionDetail = {
+      id: "sess_saved_1",
+      title: "Saved Org Session",
+      workspaceId: "org_1",
+      tenantId: "org_1",
+      orgId: "org_1",
+      userId: "user_1",
+      selectedModel: "anthropic/claude-3.7-sonnet",
+      requireStructuredUi: true,
+      messageCount: 2,
+      componentCount: 1,
+      attachmentCount: 0,
+      lastModel: "anthropic/claude-3.7-sonnet",
+      createdAt: "2026-12-12T09:00:00Z",
+      updatedAt: "2026-12-12T09:05:00Z",
+      attachments: [],
+      turns: [
+        {
+          id: "t_1",
+          role: "user",
+          content: "Show saved status",
+          componentIds: [],
+          createdAt: "2026-12-12T09:00:00Z",
+        },
+        {
+          id: "t_2",
+          role: "assistant",
+          content: "Restored from SQLite.",
+          componentIds: ["cmp_saved_card"],
+          telemetry: {
+            model: "anthropic/claude-3.7-sonnet",
+            routerModel: "google/gemini-2.0-flash-001",
+            latencyMs: 320,
+            promptTokens: 80,
+            completionTokens: 40,
+            totalTokens: 120,
+            estimatedCostUsd: 0.0009,
+          },
+          createdAt: "2026-12-12T09:05:00Z",
+        },
+      ],
+      components: [
+        {
+          id: "cmp_saved_card",
+          type: "card",
+          title: "Persisted Card",
+          props: {
+            body: "Loaded from D1/SQLite",
+            variant: "success",
+          },
+        },
+      ],
+    };
+
+    const createdDetail: WorkspaceSessionDetail = {
+      id: "sess_new_2",
+      title: "Build a fresh metric card",
+      workspaceId: "org_1",
+      tenantId: "org_1",
+      orgId: "org_1",
+      userId: "user_1",
+      selectedModel: "anthropic/claude-3.7-sonnet",
+      requireStructuredUi: true,
+      messageCount: 0,
+      componentCount: 0,
+      attachmentCount: 0,
+      lastModel: null,
+      createdAt: "2026-12-12T10:00:00Z",
+      updatedAt: "2026-12-12T10:00:00Z",
+      attachments: [],
+      turns: [],
+      components: [],
+    };
+
+    const sessionTransport: SessionTransport = {
+      listSessions: vi.fn(async () => [existingDetail]),
+      getSession: vi.fn(async () => existingDetail),
+      createSession: vi.fn(async () => createdDetail),
+      updateSession: vi.fn(async () => existingDetail),
+      deleteSession: vi.fn(async () => {}),
+    };
+
+    const streamTransport = vi.fn<StreamTransportFn>(async ({ onEvent }) => {
+      onEvent({ type: "text_delta", delta: "Created fresh session!" });
+      onEvent({ type: "done", finishReason: "stop" });
+    });
+
+    render(
+      <WorkspaceCanvas
+        clerkEnabled={false}
+        workspaceId="org_1"
+        sessionTransport={sessionTransport}
+        streamTransport={streamTransport}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("ui-component-cmp_saved_card")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Restored from SQLite.")).toBeInTheDocument();
+    expect(screen.getByTestId("session-persistence-status")).toHaveTextContent("Saved");
+
+    // Start a fresh session and stream a prompt -> should create sess_new_2 and pass sessionId
+    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    expect(screen.queryByTestId("ui-component-cmp_saved_card")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Prompt input"), {
+      target: { value: "Build a fresh metric card" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Stream$/i }));
+
+    await waitFor(() => {
+      expect(streamTransport).toHaveBeenCalledTimes(1);
+    });
+    expect(sessionTransport.createSession).toHaveBeenCalledTimes(1);
+    expect(streamTransport.mock.calls[0][0].sessionId).toBe("sess_new_2");
+
+    // Delete active session
+    fireEvent.click(screen.getByRole("button", { name: "Delete session" }));
+    await waitFor(() => {
+      expect(sessionTransport.deleteSession).toHaveBeenCalledWith({
+        sessionId: "sess_new_2",
+      });
+    });
   });
 });

@@ -14,8 +14,10 @@ import {
   AlertCircle,
   ExternalLink,
   FileText,
+  History,
   Paperclip,
   Play,
+  Plus,
   Send,
   Sparkles,
   Square,
@@ -26,6 +28,7 @@ import {
   type ChangeEvent,
   type FormEvent,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -43,6 +46,15 @@ import {
   uploadWorkspaceFile,
   validateContextFileSelection,
 } from "@/lib/files-api";
+import {
+  createWorkspaceSession,
+  deleteWorkspaceSession,
+  getWorkspaceSession,
+  listWorkspaceSessions,
+  updateWorkspaceSession,
+  type WorkspaceSessionDetail,
+  type WorkspaceSessionSummary,
+} from "@/lib/sessions-api";
 import { GenerativeUIRenderer } from "./GenerativeUIRenderer";
 
 export interface ConversationTurn {
@@ -77,10 +89,33 @@ export type StreamTransportFn = (params: {
   hasAttachments?: boolean;
   attachmentKeys?: string[];
   workspaceId?: string | null;
+  sessionId?: string | null;
   signal: AbortSignal;
   useDemo: boolean;
   onEvent: (event: StreamEvent) => void;
 }) => Promise<void>;
+
+export interface SessionTransport {
+  listSessions: (params: { workspaceId?: string | null }) => Promise<WorkspaceSessionSummary[]>;
+  createSession: (params: {
+    title?: string | null;
+    workspaceId?: string | null;
+    selectedModel?: string | null;
+    requireStructuredUi?: boolean;
+    attachments?: WorkspaceAttachment[];
+  }) => Promise<WorkspaceSessionDetail>;
+  getSession: (params: { sessionId: string }) => Promise<WorkspaceSessionDetail>;
+  updateSession: (params: {
+    sessionId: string;
+    title?: string | null;
+    selectedModel?: string | null;
+    requireStructuredUi?: boolean;
+    attachments?: WorkspaceAttachment[];
+    turns?: ConversationTurn[];
+    components?: UIComponent[];
+  }) => Promise<WorkspaceSessionDetail>;
+  deleteSession: (params: { sessionId: string }) => Promise<void>;
+}
 
 export interface WorkspaceCanvasProps {
   clerkEnabled: boolean;
@@ -88,6 +123,7 @@ export interface WorkspaceCanvasProps {
   orgSlug?: string | null;
   streamTransport?: StreamTransportFn;
   onUploadFile?: FileUploadFn;
+  sessionTransport?: SessionTransport;
 }
 
 const MODEL_OPTIONS = [
@@ -106,6 +142,33 @@ interface WorkspaceCanvasInnerProps {
   getAuthToken?: () => Promise<string | null>;
   streamTransport?: StreamTransportFn;
   onUploadFile?: FileUploadFn;
+  sessionTransport?: SessionTransport;
+}
+
+function deriveSessionTitle(prompt: string, maxLength = 60): string {
+  const collapsed = prompt.trim().replace(/\s+/g, " ");
+  if (!collapsed) return "Untitled Session";
+  if (collapsed.length <= maxLength) return collapsed;
+  return `${collapsed.slice(0, maxLength - 3).trimEnd()}...`;
+}
+
+function toSummaryFromDetail(detail: WorkspaceSessionDetail): WorkspaceSessionSummary {
+  return {
+    id: detail.id,
+    title: detail.title,
+    workspaceId: detail.workspaceId,
+    tenantId: detail.tenantId,
+    orgId: detail.orgId,
+    userId: detail.userId,
+    selectedModel: detail.selectedModel,
+    requireStructuredUi: detail.requireStructuredUi,
+    messageCount: detail.messageCount,
+    componentCount: detail.componentCount,
+    attachmentCount: detail.attachmentCount,
+    lastModel: detail.lastModel,
+    createdAt: detail.createdAt,
+    updatedAt: detail.updatedAt,
+  };
 }
 
 export function WorkspaceCanvasInner({
@@ -115,6 +178,7 @@ export function WorkspaceCanvasInner({
   getAuthToken,
   streamTransport,
   onUploadFile,
+  sessionTransport,
 }: WorkspaceCanvasInnerProps) {
   const [prompt, setPrompt] = useState("");
   const [selectedModel, setSelectedModel] = useState("");
@@ -128,8 +192,129 @@ export function WorkspaceCanvasInner({
   const [attachments, setAttachments] = useState<WorkspaceAttachment[]>([]);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<WorkspaceSessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [isLoadingSessions, setIsLoadingSessions] = useState(false);
+  const [isSavingSession, setIsSavingSession] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const defaultSessionTransport = useMemo<SessionTransport | null>(() => {
+    if (!clerkEnabled) {
+      return null;
+    }
+    return {
+      listSessions: async ({ workspaceId: wsId }) => {
+        const token = getAuthToken ? await getAuthToken() : null;
+        const result = await listWorkspaceSessions({ workspaceId: wsId, token });
+        return result.sessions;
+      },
+      createSession: async (params) => {
+        const token = getAuthToken ? await getAuthToken() : null;
+        return createWorkspaceSession({ ...params, token });
+      },
+      getSession: async ({ sessionId }) => {
+        const token = getAuthToken ? await getAuthToken() : null;
+        return getWorkspaceSession({ sessionId, token });
+      },
+      updateSession: async (params) => {
+        const token = getAuthToken ? await getAuthToken() : null;
+        return updateWorkspaceSession({ ...params, token });
+      },
+      deleteSession: async ({ sessionId }) => {
+        const token = getAuthToken ? await getAuthToken() : null;
+        await deleteWorkspaceSession({ sessionId, token });
+      },
+    };
+  }, [clerkEnabled, getAuthToken]);
+
+  const activeSessionTransport = sessionTransport ?? defaultSessionTransport;
+
+  const applySessionDetail = useCallback((detail: WorkspaceSessionDetail) => {
+    setActiveSessionId(detail.id);
+    setSelectedModel(detail.selectedModel ?? "");
+    setRequireStructuredUi(detail.requireStructuredUi);
+    setAttachments(
+      detail.attachments.map((att) => ({
+        id: att.id,
+        key: att.key ?? undefined,
+        filename: att.filename,
+        extension: att.extension,
+        sizeBytes: att.sizeBytes,
+        downloadUrl: att.downloadUrl ?? undefined,
+        preview: att.preview ?? null,
+      })),
+    );
+    const hydratedTurns: ConversationTurn[] = detail.turns.map((turn) => ({
+      id: turn.id,
+      role: turn.role === "user" ? "user" : "assistant",
+      content: turn.content,
+      componentIds: turn.componentIds,
+      error: turn.error ?? null,
+      telemetry: turn.telemetry ?? null,
+    }));
+    setTurns(hydratedTurns);
+    setComponents(detail.components);
+    setActiveFilter("all");
+    setActionNotice(null);
+    const lastTurnWithTelemetry = [...hydratedTurns]
+      .reverse()
+      .find((t) => t.telemetry != null);
+    setLastTelemetry(lastTurnWithTelemetry?.telemetry ?? null);
+  }, []);
+
+  const resetLocalWorkspace = useCallback(() => {
+    setActiveSessionId(null);
+    setTurns([]);
+    setComponents([]);
+    setAttachments([]);
+    setLastTelemetry(null);
+    setActionNotice(null);
+    setActiveFilter("all");
+  }, []);
+
+  useEffect(() => {
+    if (!activeSessionTransport) {
+      return;
+    }
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      setIsLoadingSessions(true);
+      setSessionError(null);
+      try {
+        const listed = await activeSessionTransport.listSessions({ workspaceId });
+        if (cancelled) return;
+        setSessions(listed);
+        if (listed.length > 0) {
+          const detail = await activeSessionTransport.getSession({
+            sessionId: listed[0].id,
+          });
+          if (cancelled) return;
+          applySessionDetail(detail);
+        } else {
+          resetLocalWorkspace();
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setSessionError(
+            err instanceof Error ? err.message : "Failed to load workspace sessions",
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingSessions(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionTransport, applySessionDetail, resetLocalWorkspace, workspaceId]);
 
   const filteredComponents = useMemo(() => {
     if (activeFilter === "all") return components;
@@ -152,6 +337,92 @@ export function WorkspaceCanvasInner({
     abortControllerRef.current = null;
     setIsStreaming(false);
   }, []);
+
+  const syncSessionAttachments = useCallback(
+    async (sessionId: string, nextAttachments: WorkspaceAttachment[]) => {
+      if (!activeSessionTransport) return;
+      setIsSavingSession(true);
+      try {
+        const updated = await activeSessionTransport.updateSession({
+          sessionId,
+          attachments: nextAttachments,
+        });
+        setSessions((prev) =>
+          prev.map((s) => (s.id === updated.id ? toSummaryFromDetail(updated) : s)),
+        );
+      } catch (err) {
+        setSessionError(
+          err instanceof Error ? err.message : "Failed to save session attachments",
+        );
+      } finally {
+        setIsSavingSession(false);
+      }
+    },
+    [activeSessionTransport],
+  );
+
+  const handleSelectSession = useCallback(
+    async (sessionId: string) => {
+      if (!activeSessionTransport || isStreaming) return;
+      if (!sessionId) {
+        resetLocalWorkspace();
+        setSessionError(null);
+        return;
+      }
+      setIsLoadingSessions(true);
+      setSessionError(null);
+      try {
+        const detail = await activeSessionTransport.getSession({ sessionId });
+        applySessionDetail(detail);
+      } catch (err) {
+        setSessionError(
+          err instanceof Error ? err.message : "Failed to load selected session",
+        );
+      } finally {
+        setIsLoadingSessions(false);
+      }
+    },
+    [activeSessionTransport, applySessionDetail, isStreaming, resetLocalWorkspace],
+  );
+
+  const handleNewSession = useCallback(() => {
+    if (isStreaming) return;
+    resetLocalWorkspace();
+    setSessionError(null);
+  }, [isStreaming, resetLocalWorkspace]);
+
+  const handleDeleteActiveSession = useCallback(async () => {
+    if (!activeSessionTransport || !activeSessionId || isStreaming) return;
+    setIsSavingSession(true);
+    setSessionError(null);
+    try {
+      const deletedId = activeSessionId;
+      await activeSessionTransport.deleteSession({ sessionId: deletedId });
+      const remaining = sessions.filter((s) => s.id !== deletedId);
+      setSessions(remaining);
+      if (remaining.length > 0) {
+        const nextDetail = await activeSessionTransport.getSession({
+          sessionId: remaining[0].id,
+        });
+        applySessionDetail(nextDetail);
+      } else {
+        resetLocalWorkspace();
+      }
+    } catch (err) {
+      setSessionError(
+        err instanceof Error ? err.message : "Failed to delete workspace session",
+      );
+    } finally {
+      setIsSavingSession(false);
+    }
+  }, [
+    activeSessionId,
+    activeSessionTransport,
+    applySessionDetail,
+    isStreaming,
+    resetLocalWorkspace,
+    sessions,
+  ]);
 
   const runPrompt = useCallback(
     async (rawPrompt: string, options?: { forceDemo?: boolean }) => {
@@ -178,10 +449,37 @@ export function WorkspaceCanvasInner({
       ]);
       setPrompt("");
       setActionNotice(null);
+      setSessionError(null);
       setIsStreaming(true);
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
+
+      let resolvedSessionId = activeSessionId;
+      if (activeSessionTransport && !options?.forceDemo && !resolvedSessionId) {
+        setIsSavingSession(true);
+        try {
+          const created = await activeSessionTransport.createSession({
+            title: deriveSessionTitle(trimmed),
+            workspaceId,
+            selectedModel: selectedModel || null,
+            requireStructuredUi,
+            attachments,
+          });
+          resolvedSessionId = created.id;
+          setActiveSessionId(created.id);
+          setSessions((prev) => [
+            toSummaryFromDetail(created),
+            ...prev.filter((s) => s.id !== created.id),
+          ]);
+        } catch (err) {
+          setSessionError(
+            err instanceof Error ? err.message : "Failed to create workspace session",
+          );
+        } finally {
+          setIsSavingSession(false);
+        }
+      }
 
       const handleEvent = (event: StreamEvent) => {
         switch (event.type) {
@@ -258,6 +556,7 @@ export function WorkspaceCanvasInner({
             hasAttachments,
             attachmentKeys,
             workspaceId,
+            sessionId: resolvedSessionId,
             signal: controller.signal,
             useDemo,
             onEvent: handleEvent,
@@ -280,6 +579,7 @@ export function WorkspaceCanvasInner({
               hasAttachments,
               attachmentKeys,
               workspaceId: workspaceId ?? null,
+              sessionId: resolvedSessionId,
             },
             onEvent: handleEvent,
           });
@@ -302,9 +602,19 @@ export function WorkspaceCanvasInner({
           abortControllerRef.current = null;
         }
         setIsStreaming(false);
+        if (activeSessionTransport && resolvedSessionId && !options?.forceDemo) {
+          try {
+            const refreshed = await activeSessionTransport.listSessions({ workspaceId });
+            setSessions(refreshed);
+          } catch {
+            // Non-fatal; active canvas state remains intact.
+          }
+        }
       }
     },
     [
+      activeSessionId,
+      activeSessionTransport,
       attachments,
       clerkEnabled,
       getAuthToken,
@@ -333,9 +643,9 @@ export function WorkspaceCanvasInner({
     setAttachmentError(null);
     setIsUploadingFile(true);
     try {
+      let nextAttachment: WorkspaceAttachment;
       if (onUploadFile) {
-        const uploaded = await onUploadFile({ file, workspaceId });
-        setAttachments((prev) => [...prev, uploaded]);
+        nextAttachment = await onUploadFile({ file, workspaceId });
       } else if (clerkEnabled) {
         const token = getAuthToken ? await getAuthToken() : null;
         const uploaded = await uploadWorkspaceFile({
@@ -343,34 +653,33 @@ export function WorkspaceCanvasInner({
           workspaceId,
           token,
         });
-        setAttachments((prev) => [
-          ...prev,
-          {
-            id: uploaded.fileId,
-            key: uploaded.key,
-            filename: uploaded.filename,
-            extension: uploaded.extension,
-            sizeBytes: uploaded.sizeBytes,
-            downloadUrl: uploaded.downloadUrl,
-            preview: uploaded.preview,
-          },
-        ]);
+        nextAttachment = {
+          id: uploaded.fileId,
+          key: uploaded.key,
+          filename: uploaded.filename,
+          extension: uploaded.extension,
+          sizeBytes: uploaded.sizeBytes,
+          downloadUrl: uploaded.downloadUrl,
+          preview: uploaded.preview,
+        };
       } else {
         const text = await file.text();
         const ext = validation.extension ?? getFileExtension(file.name);
         if (ext === ".json") {
           JSON.parse(text);
         }
-        setAttachments((prev) => [
-          ...prev,
-          {
-            id: `local_${Date.now()}_${prev.length}`,
-            filename: file.name,
-            extension: ext,
-            sizeBytes: file.size,
-            preview: text.slice(0, 300),
-          },
-        ]);
+        nextAttachment = {
+          id: `local_${Date.now()}_${attachments.length}`,
+          filename: file.name,
+          extension: ext,
+          sizeBytes: file.size,
+          preview: text.slice(0, 300),
+        };
+      }
+      const nextAttachments = [...attachments, nextAttachment];
+      setAttachments(nextAttachments);
+      if (activeSessionId) {
+        await syncSessionAttachments(activeSessionId, nextAttachments);
       }
     } catch (err) {
       setAttachmentError(
@@ -382,7 +691,11 @@ export function WorkspaceCanvasInner({
   }
 
   async function handleRemoveAttachment(attachment: WorkspaceAttachment) {
-    setAttachments((prev) => prev.filter((item) => item.id !== attachment.id));
+    const nextAttachments = attachments.filter((item) => item.id !== attachment.id);
+    setAttachments(nextAttachments);
+    if (activeSessionId) {
+      void syncSessionAttachments(activeSessionId, nextAttachments);
+    }
     if (attachment.key && clerkEnabled && !onUploadFile) {
       try {
         const token = getAuthToken ? await getAuthToken() : null;
@@ -411,6 +724,28 @@ export function WorkspaceCanvasInner({
     setLastTelemetry(null);
     setActionNotice(null);
     setActiveFilter("all");
+    if (activeSessionTransport && activeSessionId) {
+      setIsSavingSession(true);
+      void activeSessionTransport
+        .updateSession({
+          sessionId: activeSessionId,
+          turns: [],
+          components: [],
+        })
+        .then((updated) => {
+          setSessions((prev) =>
+            prev.map((s) => (s.id === updated.id ? toSummaryFromDetail(updated) : s)),
+          );
+        })
+        .catch((err) => {
+          setSessionError(
+            err instanceof Error ? err.message : "Failed to clear persisted session",
+          );
+        })
+        .finally(() => {
+          setIsSavingSession(false);
+        });
+    }
   }
 
   return (
@@ -442,6 +777,76 @@ export function WorkspaceCanvasInner({
             </button>
           )}
         </div>
+
+        {activeSessionTransport ? (
+          <div
+            data-testid="workspace-session-bar"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950/60 px-4 py-2"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <History className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+              <select
+                aria-label="Workspace session"
+                disabled={isStreaming || isLoadingSessions}
+                value={activeSessionId ?? ""}
+                onChange={(e) => void handleSelectSession(e.target.value)}
+                className="min-w-0 flex-1 truncate rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
+              >
+                {activeSessionId === null ? (
+                  <option value="">New unsaved session</option>
+                ) : null}
+                {sessions.map((session) => (
+                  <option key={session.id} value={session.id}>
+                    {session.title} ({session.messageCount}m · {session.componentCount}ui)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span
+                data-testid="session-persistence-status"
+                className="text-[10px] text-zinc-500"
+              >
+                {isLoadingSessions
+                  ? "Loading..."
+                  : isSavingSession
+                    ? "Saving..."
+                    : activeSessionId
+                      ? "Saved"
+                      : "New"}
+              </span>
+              <button
+                type="button"
+                aria-label="New session"
+                disabled={isStreaming}
+                onClick={handleNewSession}
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-indigo-500/50 hover:text-zinc-100 disabled:opacity-50"
+              >
+                <Plus className="h-3 w-3" />
+                New
+              </button>
+              <button
+                type="button"
+                aria-label="Delete session"
+                disabled={!activeSessionId || isStreaming || isSavingSession}
+                onClick={() => void handleDeleteActiveSession()}
+                className="inline-flex items-center rounded-md border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 transition hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-40"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </div>
+
+            {sessionError ? (
+              <div
+                role="alert"
+                className="w-full rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-200"
+              >
+                {sessionError}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         <div
           data-testid="chat-stream-feed"
@@ -769,11 +1174,13 @@ function ClerkWorkspaceCanvas({
   orgSlug,
   streamTransport,
   onUploadFile,
+  sessionTransport,
 }: {
   workspaceId?: string | null;
   orgSlug?: string | null;
   streamTransport?: StreamTransportFn;
   onUploadFile?: FileUploadFn;
+  sessionTransport?: SessionTransport;
 }) {
   const { getToken } = useAuth();
   const getAuthToken = useCallback(() => getToken(), [getToken]);
@@ -786,6 +1193,7 @@ function ClerkWorkspaceCanvas({
       getAuthToken={getAuthToken}
       streamTransport={streamTransport}
       onUploadFile={onUploadFile}
+      sessionTransport={sessionTransport}
     />
   );
 }
@@ -796,6 +1204,7 @@ export function WorkspaceCanvas({
   orgSlug,
   streamTransport,
   onUploadFile,
+  sessionTransport,
 }: WorkspaceCanvasProps) {
   if (clerkEnabled) {
     return (
@@ -804,6 +1213,7 @@ export function WorkspaceCanvas({
         orgSlug={orgSlug}
         streamTransport={streamTransport}
         onUploadFile={onUploadFile}
+        sessionTransport={sessionTransport}
       />
     );
   }
@@ -815,6 +1225,7 @@ export function WorkspaceCanvas({
       orgSlug={orgSlug}
       streamTransport={streamTransport}
       onUploadFile={onUploadFile}
+      sessionTransport={sessionTransport}
     />
   );
 }
