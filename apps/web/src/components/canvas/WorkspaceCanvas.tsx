@@ -11,6 +11,7 @@ import {
   type UIComponentType,
 } from "@canvasflow/schemas";
 import {
+  Activity,
   AlertCircle,
   ExternalLink,
   FileText,
@@ -56,6 +57,11 @@ import {
   type WorkspaceSessionSummary,
 } from "@/lib/sessions-api";
 import { GenerativeUIRenderer } from "./GenerativeUIRenderer";
+import {
+  TelemetryDrawer,
+  formatUsdCost,
+  type TelemetryTurnEntry,
+} from "./TelemetryDrawer";
 
 export interface ConversationTurn {
   id: string;
@@ -64,6 +70,7 @@ export interface ConversationTurn {
   componentIds: string[];
   error?: string | null;
   telemetry?: TelemetryPayload | null;
+  createdAt?: string | null;
 }
 
 export interface WorkspaceAttachment {
@@ -188,6 +195,7 @@ export function WorkspaceCanvasInner({
   const [activeFilter, setActiveFilter] = useState<FilterType>("all");
   const [isStreaming, setIsStreaming] = useState(false);
   const [lastTelemetry, setLastTelemetry] = useState<TelemetryPayload | null>(null);
+  const [selectedTelemetryTurnId, setSelectedTelemetryTurnId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<WorkspaceAttachment[]>([]);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
@@ -199,6 +207,7 @@ export function WorkspaceCanvasInner({
   const [sessionError, setSessionError] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const turnSeqRef = useRef(0);
 
   const defaultSessionTransport = useMemo<SessionTransport | null>(() => {
     if (!clerkEnabled) {
@@ -253,11 +262,13 @@ export function WorkspaceCanvasInner({
       componentIds: turn.componentIds,
       error: turn.error ?? null,
       telemetry: turn.telemetry ?? null,
+      createdAt: turn.createdAt ?? null,
     }));
     setTurns(hydratedTurns);
     setComponents(detail.components);
     setActiveFilter("all");
     setActionNotice(null);
+    setSelectedTelemetryTurnId(null);
     const lastTurnWithTelemetry = [...hydratedTurns]
       .reverse()
       .find((t) => t.telemetry != null);
@@ -270,6 +281,7 @@ export function WorkspaceCanvasInner({
     setComponents([]);
     setAttachments([]);
     setLastTelemetry(null);
+    setSelectedTelemetryTurnId(null);
     setActionNotice(null);
     setActiveFilter("all");
   }, []);
@@ -331,6 +343,29 @@ export function WorkspaceCanvasInner({
     }
     return counts;
   }, [components]);
+
+  const telemetryEntries = useMemo<TelemetryTurnEntry[]>(() => {
+    const entries: TelemetryTurnEntry[] = [];
+    let assistantIndex = 0;
+    for (const turn of turns) {
+      if (turn.role === "assistant") {
+        assistantIndex += 1;
+      }
+      if (turn.telemetry) {
+        entries.push({ turn, turnIndex: assistantIndex });
+      }
+    }
+    return entries;
+  }, [turns]);
+
+  const activeTelemetryEntry = useMemo(
+    () =>
+      selectedTelemetryTurnId
+        ? (telemetryEntries.find((entry) => entry.turn.id === selectedTelemetryTurnId) ??
+          null)
+        : null,
+    [selectedTelemetryTurnId, telemetryEntries],
+  );
 
   const stopStreaming = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -432,8 +467,10 @@ export function WorkspaceCanvasInner({
       }
 
       const useDemo = options?.forceDemo ?? !clerkEnabled;
-      const userTurnId = `turn_user_${Date.now()}`;
-      const assistantTurnId = `turn_assistant_${Date.now() + 1}`;
+      turnSeqRef.current += 1;
+      const turnSeq = turnSeqRef.current;
+      const userTurnId = `turn_user_${Date.now()}_${turnSeq}`;
+      const assistantTurnId = `turn_assistant_${Date.now()}_${turnSeq}`;
 
       const history: ChatRequestMessage[] = [
         ...turns
@@ -722,6 +759,7 @@ export function WorkspaceCanvasInner({
     setComponents([]);
     setTurns([]);
     setLastTelemetry(null);
+    setSelectedTelemetryTurnId(null);
     setActionNotice(null);
     setActiveFilter("all");
     if (activeSessionTransport && activeSessionId) {
@@ -872,7 +910,7 @@ export function WorkspaceCanvasInner({
               </div>
             </div>
           ) : (
-            turns.map((turn) => (
+            turns.map((turn, idx) => (
               <div
                 key={turn.id}
                 data-testid={`chat-turn-${turn.role}`}
@@ -882,12 +920,23 @@ export function WorkspaceCanvasInner({
                     : "border-zinc-800 bg-zinc-950/70 text-zinc-300"
                 }`}
               >
-                <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                   <span>{turn.role === "user" ? "You" : "CanvasFlow"}</span>
                   {turn.telemetry ? (
-                    <span className="font-mono font-normal text-zinc-500">
-                      {turn.telemetry.latencyMs.toFixed(0)}ms · {turn.telemetry.totalTokens} tok
-                    </span>
+                    <button
+                      type="button"
+                      data-testid={`turn-telemetry-trigger-${turn.id}`}
+                      aria-label={`Inspect telemetry for message ${idx + 1}`}
+                      aria-expanded={selectedTelemetryTurnId === turn.id}
+                      onClick={() => setSelectedTelemetryTurnId(turn.id)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/90 px-2 py-0.5 font-mono text-[10px] font-normal normal-case tracking-normal text-zinc-400 transition hover:border-indigo-500/50 hover:text-indigo-200"
+                    >
+                      <Activity className="h-3 w-3 text-indigo-400" />
+                      <span>
+                        {turn.telemetry.latencyMs.toFixed(0)}ms · {turn.telemetry.totalTokens}{" "}
+                        tok · {formatUsdCost(turn.telemetry.estimatedCostUsd)}
+                      </span>
+                    </button>
                   ) : null}
                 </div>
 
@@ -1085,12 +1134,23 @@ export function WorkspaceCanvasInner({
 
           <div className="flex flex-wrap items-center gap-2">
             {lastTelemetry ? (
-              <span
+              <button
+                type="button"
                 data-testid="canvas-last-telemetry"
-                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-400"
+                onClick={() => {
+                  const latest = telemetryEntries[telemetryEntries.length - 1];
+                  if (latest) {
+                    setSelectedTelemetryTurnId(latest.turn.id);
+                  }
+                }}
+                title="Open latest message telemetry drawer"
+                className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-400 transition hover:border-indigo-500/50 hover:text-zinc-200"
               >
-                {lastTelemetry.model} · ${lastTelemetry.estimatedCostUsd.toFixed(4)}
-              </span>
+                <Activity className="h-3 w-3 text-indigo-400" />
+                <span>
+                  {lastTelemetry.model} · ${lastTelemetry.estimatedCostUsd.toFixed(4)}
+                </span>
+              </button>
             ) : null}
             {components.length > 0 ? (
               <button
@@ -1165,6 +1225,14 @@ export function WorkspaceCanvasInner({
           )}
         </div>
       </section>
+
+      <TelemetryDrawer
+        isOpen={Boolean(activeTelemetryEntry)}
+        activeEntry={activeTelemetryEntry}
+        allEntries={telemetryEntries}
+        onClose={() => setSelectedTelemetryTurnId(null)}
+        onSelectTurn={(turnId) => setSelectedTelemetryTurnId(turnId)}
+      />
     </div>
   );
 }

@@ -335,4 +335,95 @@ describe("WorkspaceCanvas", () => {
       });
     });
   });
+
+  it("opens per-message telemetry drawer for individual turns and switches between turns", async () => {
+    let callCount = 0;
+    const multiTurnTransport = vi.fn<StreamTransportFn>(async ({ onEvent }) => {
+      callCount += 1;
+      if (callCount === 1) {
+        onEvent({ type: "text_delta", delta: "First fast response." });
+        onEvent({
+          type: "telemetry",
+          telemetry: {
+            model: "google/gemini-2.0-flash-001",
+            routerModel: "google/gemini-2.0-flash-001",
+            latencyMs: 245,
+            promptTokens: 90,
+            completionTokens: 45,
+            totalTokens: 135,
+            estimatedCostUsd: 0.000027,
+          },
+        });
+      } else {
+        onEvent({ type: "text_delta", delta: "Second reasoning response." });
+        onEvent({
+          type: "telemetry",
+          telemetry: {
+            model: "anthropic/claude-3.7-sonnet",
+            routerModel: "google/gemini-2.0-flash-001",
+            latencyMs: 1180,
+            promptTokens: 400,
+            completionTokens: 250,
+            totalTokens: 650,
+            estimatedCostUsd: 0.00495,
+          },
+        });
+      }
+      onEvent({ type: "done", finishReason: "stop" });
+    });
+
+    render(<WorkspaceCanvas clerkEnabled={false} streamTransport={multiTurnTransport} />);
+
+    // First message
+    fireEvent.change(screen.getByLabelText("Prompt input"), {
+      target: { value: "Summarize status" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Stream$/i }));
+    await waitFor(() => {
+      expect(screen.getByText("First fast response.")).toBeInTheDocument();
+    });
+
+    // Second message
+    fireEvent.change(screen.getByLabelText("Prompt input"), {
+      target: { value: "Build detailed forecast" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Stream$/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Second reasoning response.")).toBeInTheDocument();
+    });
+
+    // Click telemetry trigger on the FIRST assistant message (index 2 in turns list: user, assistant, user, assistant)
+    const firstTurnTrigger = screen.getByRole("button", {
+      name: "Inspect telemetry for message 2",
+    });
+    fireEvent.click(firstTurnTrigger);
+
+    const drawer = screen.getByTestId("telemetry-drawer");
+    expect(drawer).toBeInTheDocument();
+    expect(screen.getByTestId("telemetry-model-selected")).toHaveTextContent(
+      "google/gemini-2.0-flash-001",
+    );
+    expect(screen.getByTestId("telemetry-latency")).toHaveTextContent("245 ms");
+    expect(screen.getByTestId("telemetry-tokens")).toHaveTextContent("135 total");
+    expect(screen.getByTestId("telemetry-cost")).toHaveTextContent("$0.000027");
+
+    // Step to next message telemetry inside drawer
+    fireEvent.click(screen.getByRole("button", { name: "Next telemetry message" }));
+    expect(screen.getByTestId("telemetry-model-selected")).toHaveTextContent(
+      "anthropic/claude-3.7-sonnet",
+    );
+    expect(screen.getByTestId("telemetry-latency")).toHaveTextContent("1,180 ms");
+    expect(screen.getByTestId("telemetry-tokens")).toHaveTextContent("650 total");
+    expect(screen.getByTestId("telemetry-cost")).toHaveTextContent("$0.00495");
+
+    // Close and re-open via canvas header badge
+    fireEvent.click(screen.getByRole("button", { name: "Close telemetry drawer" }));
+    expect(screen.queryByTestId("telemetry-drawer")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("canvas-last-telemetry"));
+    expect(screen.getByTestId("telemetry-drawer")).toBeInTheDocument();
+    expect(screen.getByTestId("telemetry-model-selected")).toHaveTextContent(
+      "anthropic/claude-3.7-sonnet",
+    );
+  });
 });

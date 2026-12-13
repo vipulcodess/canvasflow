@@ -16,6 +16,12 @@ export {
 } from "./GenerativeUIRenderer";
 export { TableRenderer, type TableRendererProps } from "./TableRenderer";
 export {
+  TelemetryDrawer,
+  type TelemetryDrawerProps,
+  type TelemetryTurnEntry,
+  type TelemetryTurnRecord,
+} from "./TelemetryDrawer";
+export {
   WorkspaceCanvas,
   WorkspaceCanvasInner,
   type ConversationTurn,
