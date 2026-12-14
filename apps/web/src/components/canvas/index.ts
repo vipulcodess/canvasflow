@@ -14,7 +14,11 @@ export {
   GenerativeUIRenderer,
   type GenerativeUIRendererProps,
 } from "./GenerativeUIRenderer";
-export { TableRenderer, type TableRendererProps } from "./TableRenderer";
+export {
+  TableRenderer,
+  type TableCsvExportPayload,
+  type TableRendererProps,
+} from "./TableRenderer";
 export {
   TelemetryDrawer,
   type TelemetryDrawerProps,

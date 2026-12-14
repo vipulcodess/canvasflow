@@ -6,6 +6,7 @@ import {
   type CardAction,
   type CardComponent,
   type StreamEvent,
+  type TableComponent,
   type TelemetryPayload,
   type UIComponent,
   type UIComponentType,
@@ -754,6 +755,39 @@ export function WorkspaceCanvasInner({
     );
   }
 
+  const handleTableChange = useCallback(
+    (updatedTable: TableComponent) => {
+      const nextComponents = components.map((item) =>
+        item.id === updatedTable.id ? updatedTable : item,
+      );
+      setComponents(nextComponents);
+
+      if (activeSessionTransport && activeSessionId && !isStreaming) {
+        setIsSavingSession(true);
+        setSessionError(null);
+        void activeSessionTransport
+          .updateSession({
+            sessionId: activeSessionId,
+            components: nextComponents,
+          })
+          .then((updated) => {
+            setSessions((prev) =>
+              prev.map((s) => (s.id === updated.id ? toSummaryFromDetail(updated) : s)),
+            );
+          })
+          .catch((err) => {
+            setSessionError(
+              err instanceof Error ? err.message : "Failed to save table edits",
+            );
+          })
+          .finally(() => {
+            setIsSavingSession(false);
+          });
+      }
+    },
+    [activeSessionId, activeSessionTransport, components, isStreaming],
+  );
+
   function handleClearCanvas() {
     if (isStreaming) return;
     setComponents([]);
@@ -1216,10 +1250,11 @@ export function WorkspaceCanvasInner({
           ) : (
             filteredComponents.map((component, idx) => (
               <GenerativeUIRenderer
-                key={component.id}
+                key={`${activeSessionId ?? "local"}-${component.id}`}
                 component={component}
                 isLive={isStreaming && idx === filteredComponents.length - 1}
                 onCardAction={handleCardAction}
+                onTableChange={handleTableChange}
               />
             ))
           )}

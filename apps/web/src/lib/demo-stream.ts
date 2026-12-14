@@ -106,7 +106,9 @@ const DEMO_TABLE: UIComponent = {
         structuredUi: true,
       },
     ],
-    caption: "Click sortable column headers to reorder rows",
+    editable: true,
+    exportable: true,
+    caption: "Click headers to sort, cells to edit, or export to CSV",
   },
 };
 

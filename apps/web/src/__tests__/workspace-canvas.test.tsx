@@ -426,4 +426,106 @@ describe("WorkspaceCanvas", () => {
       "anthropic/claude-3.7-sonnet",
     );
   });
+
+  it("persists interactive table edits to active session and supports CSV export", async () => {
+    const savedTableSession: WorkspaceSessionDetail = {
+      id: "sess_table_1",
+      title: "Editable Table Session",
+      workspaceId: "org_1",
+      tenantId: "org_1",
+      orgId: "org_1",
+      userId: "user_1",
+      selectedModel: null,
+      requireStructuredUi: true,
+      messageCount: 1,
+      componentCount: 1,
+      attachmentCount: 0,
+      lastModel: "anthropic/claude-3.7-sonnet",
+      createdAt: "2026-12-14T09:00:00Z",
+      updatedAt: "2026-12-14T09:00:00Z",
+      attachments: [],
+      turns: [
+        {
+          id: "t_1",
+          role: "assistant",
+          content: "Here is your editable matrix.",
+          componentIds: ["cmp_sess_table"],
+        },
+      ],
+      components: [
+        {
+          id: "cmp_sess_table",
+          type: "table",
+          title: "Benchmark Table",
+          props: {
+            columns: [
+              { key: "model", label: "Model", type: "text", sortable: true },
+              { key: "latencyMs", label: "Latency", type: "number", sortable: true },
+            ],
+            rows: [
+              { model: "Flash", latencyMs: 310 },
+              { model: "Sonnet", latencyMs: 1200 },
+            ],
+            editable: true,
+            exportable: true,
+          },
+        },
+      ],
+    };
+
+    const sessionTransport: SessionTransport = {
+      listSessions: vi.fn(async () => [savedTableSession]),
+      getSession: vi.fn(async () => savedTableSession),
+      createSession: vi.fn(async () => savedTableSession),
+      updateSession: vi.fn(async ({ components }) => ({
+        ...savedTableSession,
+        components: components ?? savedTableSession.components,
+      })),
+      deleteSession: vi.fn(async () => {}),
+    };
+
+    render(
+      <WorkspaceCanvas
+        clerkEnabled={false}
+        workspaceId="org_1"
+        sessionTransport={sessionTransport}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("ui-component-cmp_sess_table")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("310"));
+    const latencyInput = screen.getByLabelText("Edit Latency row 1");
+    fireEvent.change(latencyInput, { target: { value: "290" } });
+    fireEvent.keyDown(latencyInput, { key: "Enter" });
+
+    expect(screen.getByText("290")).toBeInTheDocument();
+    expect(screen.getByTestId("table-edited-badge-cmp_sess_table")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(sessionTransport.updateSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "sess_table_1",
+          components: [
+            expect.objectContaining({
+              id: "cmp_sess_table",
+              props: expect.objectContaining({
+                rows: [
+                  { model: "Flash", latencyMs: 290 },
+                  { model: "Sonnet", latencyMs: 1200 },
+                ],
+              }),
+            }),
+          ],
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("export-csv-cmp_sess_table"));
+    expect(screen.getByTestId("export-csv-cmp_sess_table")).toHaveTextContent(
+      "Exported",
+    );
+  });
 });
