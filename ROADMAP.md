@@ -15,5 +15,5 @@
 - [x] **Day 12:** Build per-message telemetry drawer showing model selected, latency (ms), token count, and estimated USD cost.
 - [x] **Day 13:** Add interactive table editing & CSV export on streamed UI components.
 - [x] **Day 14:** Write end-to-end integration tests for FastAPI streaming + schema validation and Next.js component rendering.
-- [ ] **Day 15:** Configure Cloudflare deployment (`wrangler.jsonc` / Pages) and verify production build.
+- [x] **Day 15:** Configure Cloudflare deployment (`wrangler.jsonc` / Pages) and verify production build.
 - [ ] **Day 16:** Polish `README.md` with architecture diagram (Mermaid), setup guide, env template, and screenshots.

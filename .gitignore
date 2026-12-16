@@ -1,5 +1,6 @@
 node_modules/
 .next/
+.open-next/
 .turbo/
 dist/
 build/
@@ -12,6 +13,7 @@ __pycache__/
 *.pyc
 .env
 .env.local
+.dev.vars
 .wrangler/
 .DS_Store
 next-env.d.ts

@@ -5,6 +5,11 @@
   "scripts": {
     "dev": "next dev --port 3000",
     "build": "next build",
+    "build:cloudflare": "opennextjs-cloudflare build",
+    "preview": "opennextjs-cloudflare preview",
+    "deploy": "opennextjs-cloudflare deploy",
+    "upload": "opennextjs-cloudflare upload",
+    "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
@@ -13,9 +18,10 @@
   "dependencies": {
     "@canvasflow/schemas": "workspace:^",
     "@clerk/nextjs": "^7.12.0",
+    "@opennextjs/cloudflare": "^1.21.1",
     "lucide-react": "^1.88.0",
     "mermaid": "^12.4.1",
-    "next": "^16.5.0",
+    "next": "^16.5.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -28,11 +34,12 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "eslint": "^9.39.5",
-    "eslint-config-next": "^16.5.0",
+    "eslint-config-next": "^16.5.2",
     "jsdom": "^31.0.1",
     "postcss": "^8.5.34",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.7.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.174.0"
   }
 }

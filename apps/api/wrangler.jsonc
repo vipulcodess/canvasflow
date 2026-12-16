@@ -1,0 +1,19 @@
+{
+  "$schema": "../web/node_modules/wrangler/config-schema.json",
+  "name": "canvasflow-api-resources",
+  "compatibility_date": "2026-12-10",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "canvasflow-sessions",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "CONTEXT_BUCKET",
+      "bucket_name": "canvasflow-context"
+    }
+  ]
+}
