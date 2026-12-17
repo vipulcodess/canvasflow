@@ -16,4 +16,4 @@
 - [x] **Day 13:** Add interactive table editing & CSV export on streamed UI components.
 - [x] **Day 14:** Write end-to-end integration tests for FastAPI streaming + schema validation and Next.js component rendering.
 - [x] **Day 15:** Configure Cloudflare deployment (`wrangler.jsonc` / Pages) and verify production build.
-- [ ] **Day 16:** Polish `README.md` with architecture diagram (Mermaid), setup guide, env template, and screenshots.
+- [x] **Day 16:** Polish `README.md` with architecture diagram (Mermaid), setup guide, env template, and screenshots.
